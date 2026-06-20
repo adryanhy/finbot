@@ -1,0 +1,367 @@
+import { Telegraf, Markup } from "telegraf";
+import { prisma } from "../db/prisma";
+import { isAllowedUser } from "./auth";
+import { parseMessage } from "../ai/parse";
+import { handleIntent } from "../ai/router";
+
+const PAGE_SIZE = 5;
+
+function formatTxLine(t: {
+  type: string;
+  amount: unknown;
+  occurredAt: Date;
+  category?: { emoji?: string | null; name: string } | null;
+  description?: string | null;
+}): string {
+  const icon = t.type === "EXPENSE" ? "💸" : "💰";
+  const emoji = t.category?.emoji || "";
+  const amount = Number(t.amount).toLocaleString("pt-BR", {
+    style: "currency",
+    currency: "BRL",
+  });
+  const date = t.occurredAt.toLocaleDateString("pt-BR", {
+    day: "2-digit",
+    month: "2-digit",
+  });
+  return `${icon} ${date} ${amount} ${emoji} ${t.category?.name || ""} ${t.description || ""}`.trim();
+}
+
+async function getUser(telegramId: string) {
+  return prisma.user.findUnique({ where: { telegramId } });
+}
+
+export function createBot(token: string) {
+  const bot = new Telegraf(token);
+
+  bot.use(async (ctx, next) => {
+    const telegramId = String(ctx.from?.id);
+    if (!isAllowedUser(telegramId)) {
+      await ctx.reply("Acesso não autorizado.");
+      return;
+    }
+    await next();
+  });
+
+  bot.command("start", async (ctx) => {
+    const telegramId = String(ctx.from.id);
+    const name =
+      ctx.from.first_name +
+      (ctx.from.last_name ? ` ${ctx.from.last_name}` : "");
+
+    await prisma.user.upsert({
+      where: { telegramId },
+      update: { name },
+      create: { telegramId, name },
+    });
+
+    await ctx.reply(
+      `Olá, ${ctx.from.first_name}! Sou seu assistente financeiro.\n\nMe envie suas movimentações em linguagem natural:\n- "gastei 200 no restaurante"\n- "recebi salário 5000"\n- "quanto gastei esse mês?"\n\nDigite /ajuda para mais exemplos.`
+    );
+  });
+
+  bot.command("ajuda", async (ctx) => {
+    await ctx.reply(
+      `Como usar o FinBot:
+
+Registrar gastos:
+  "gastei 200 no restaurante"
+  "50 reais de uber"
+  "mercado 350 no débito"
+
+Registrar receitas:
+  "recebi salário 5000"
+  "freela 1200"
+
+Múltiplas transações:
+  "200 no rango e 50 no uber"
+
+Editar/Excluir:
+  "muda pra 250" (edita a última)
+  "era transporte, não alimentação"
+  "apaga a última"
+
+Orçamento:
+  "orçamento alimentação 800"
+
+Consultas:
+  "quanto gastei esse mês?"
+  "resumo da semana"
+  "quanto gastei em transporte?"
+
+Comandos:
+  /resumo - Saldo e gastos do mês
+  /mes - Detalhamento do mês
+  /ultimas - Últimas transações
+  /orcamento - Progresso do orçamento
+  /ajuda - Esta mensagem`
+    );
+  });
+
+  bot.command("resumo", async (ctx) => {
+    const user = await getUser(String(ctx.from.id));
+    if (!user) return void (await ctx.reply("Use /start primeiro."));
+
+    const result = await handleIntent(
+      { intent: "consultar", query: { period: "mes" }, confidence: 1 },
+      user.id,
+      String(ctx.message.message_id),
+      "/resumo"
+    );
+    await ctx.reply(result.text);
+  });
+
+  bot.command("mes", async (ctx) => {
+    const user = await getUser(String(ctx.from.id));
+    if (!user) return void (await ctx.reply("Use /start primeiro."));
+
+    const now = new Date();
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+
+    const transactions = await prisma.transaction.findMany({
+      where: { userId: user.id, occurredAt: { gte: startOfMonth } },
+      include: { category: true },
+      orderBy: { occurredAt: "desc" },
+      take: 20,
+    });
+
+    if (transactions.length === 0) {
+      return void (await ctx.reply("Nenhuma transação registrada neste mês."));
+    }
+
+    const lines = transactions.map(formatTxLine);
+    await ctx.reply(`Transações do mês:\n\n${lines.join("\n")}`);
+  });
+
+  bot.command("ultimas", async (ctx) => {
+    const user = await getUser(String(ctx.from.id));
+    if (!user) return void (await ctx.reply("Use /start primeiro."));
+
+    await sendPage(ctx, user.id, 0);
+  });
+
+  bot.command("orcamento", async (ctx) => {
+    const user = await getUser(String(ctx.from.id));
+    if (!user) return void (await ctx.reply("Use /start primeiro."));
+
+    const now = new Date();
+    const month = now.getMonth() + 1;
+    const year = now.getFullYear();
+
+    const budgets = await prisma.budget.findMany({
+      where: { userId: user.id, month, year },
+      include: { category: true },
+    });
+
+    if (budgets.length === 0) {
+      return void (await ctx.reply(
+        'Nenhum orçamento configurado para este mês.\nDefina com: "orçamento alimentação 800"'
+      ));
+    }
+
+    const startOfMonth = new Date(year, month - 1, 1);
+    const endOfMonth = new Date(year, month, 0, 23, 59, 59);
+
+    const lines: string[] = [];
+    for (const budget of budgets) {
+      const result = await prisma.transaction.aggregate({
+        where: {
+          userId: user.id,
+          categoryId: budget.categoryId,
+          type: "EXPENSE",
+          occurredAt: { gte: startOfMonth, lte: endOfMonth },
+        },
+        _sum: { amount: true },
+      });
+
+      const spent = Number(result._sum.amount || 0);
+      const limit = Number(budget.amount);
+      const pct = Math.round((spent / limit) * 100);
+      const bar = progressBar(pct);
+      const emoji = budget.category?.emoji || "";
+      const name = budget.category?.name || "Geral";
+
+      const fmt = (v: number) =>
+        v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+
+      let status = "";
+      if (pct >= 100) status = " 🚨";
+      else if (pct >= 80) status = " ⚠️";
+
+      lines.push(
+        `${emoji} ${name}: ${fmt(spent)} / ${fmt(limit)} (${pct}%)${status}\n${bar}`
+      );
+    }
+
+    await ctx.reply(`Orçamento do mês:\n\n${lines.join("\n\n")}`);
+  });
+
+  // --- Text messages (NLP) ---
+  bot.on("text", async (ctx) => {
+    const user = await getUser(String(ctx.from.id));
+    if (!user) {
+      return void (await ctx.reply("Use /start primeiro para se cadastrar."));
+    }
+
+    const now = new Date();
+    const parsed = await parseMessage(ctx.message.text, now);
+    const result = await handleIntent(
+      parsed,
+      user.id,
+      String(ctx.message.message_id),
+      ctx.message.text
+    );
+
+    if (
+      result.transactionId &&
+      (parsed.intent === "registrar_gasto" ||
+        parsed.intent === "registrar_receita")
+    ) {
+      await ctx.reply(
+        result.text,
+        Markup.inlineKeyboard([
+          Markup.button.callback("✏️ Editar", `edit:${result.transactionId}`),
+          Markup.button.callback("🗑️ Excluir", `delete:${result.transactionId}`),
+          Markup.button.callback("🏷️ Categoria", `recat:${result.transactionId}`),
+        ])
+      );
+    } else {
+      await ctx.reply(result.text);
+    }
+  });
+
+  // --- Inline actions ---
+  bot.action(/^delete:(.+)$/, async (ctx) => {
+    const transactionId = ctx.match[1];
+    try {
+      const tx = await prisma.transaction.delete({
+        where: { id: transactionId },
+        include: { category: true },
+      });
+      const amount = Number(tx.amount).toLocaleString("pt-BR", {
+        style: "currency",
+        currency: "BRL",
+      });
+      await ctx.editMessageText(
+        `🗑️ Excluída: ${amount} — ${tx.category?.name || "Sem categoria"}`
+      );
+    } catch {
+      await ctx.answerCbQuery("Transação não encontrada.");
+    }
+  });
+
+  bot.action(/^edit:(.+)$/, async (ctx) => {
+    await ctx.answerCbQuery();
+    await ctx.reply(
+      'Envie a correção. Ex: "muda pra 250" ou "era transporte, não alimentação"'
+    );
+  });
+
+  bot.action(/^recat:(.+)$/, async (ctx) => {
+    const transactionId = ctx.match[1];
+    const tx = await prisma.transaction.findUnique({
+      where: { id: transactionId },
+    });
+    if (!tx) return void (await ctx.answerCbQuery("Transação não encontrada."));
+
+    const catType = tx.type === "INCOME" ? "INCOME" : "EXPENSE";
+    const categories = await prisma.category.findMany({
+      where: { type: catType },
+    });
+
+    const buttons = categories.map((c) =>
+      Markup.button.callback(
+        `${c.emoji || ""} ${c.name}`,
+        `setcat:${transactionId}:${c.id}`
+      )
+    );
+
+    const rows = [];
+    for (let i = 0; i < buttons.length; i += 2) {
+      rows.push(buttons.slice(i, i + 2));
+    }
+
+    await ctx.answerCbQuery();
+    await ctx.reply("Escolha a nova categoria:", Markup.inlineKeyboard(rows));
+  });
+
+  bot.action(/^setcat:(.+):(.+)$/, async (ctx) => {
+    const [, transactionId, categoryId] = ctx.match;
+    try {
+      const tx = await prisma.transaction.update({
+        where: { id: transactionId },
+        data: { categoryId },
+        include: { category: true },
+      });
+      const amount = Number(tx.amount).toLocaleString("pt-BR", {
+        style: "currency",
+        currency: "BRL",
+      });
+      await ctx.editMessageText(
+        `🏷️ Categoria atualizada: ${amount} → ${tx.category?.emoji || ""} ${tx.category?.name}`
+      );
+    } catch {
+      await ctx.answerCbQuery("Erro ao atualizar categoria.");
+    }
+  });
+
+  // --- Pagination for /ultimas ---
+  bot.action(/^page:(\d+)$/, async (ctx) => {
+    const page = parseInt(ctx.match[1], 10);
+    const telegramId = String(ctx.from!.id);
+    const user = await getUser(telegramId);
+    if (!user) return void (await ctx.answerCbQuery("Use /start primeiro."));
+
+    await ctx.answerCbQuery();
+    await sendPage(ctx, user.id, page, true);
+  });
+
+  return bot;
+}
+
+async function sendPage(
+  ctx: { reply: Function; editMessageText: Function },
+  userId: string,
+  page: number,
+  edit = false
+) {
+  const total = await prisma.transaction.count({ where: { userId } });
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+
+  const transactions = await prisma.transaction.findMany({
+    where: { userId },
+    include: { category: true },
+    orderBy: { createdAt: "desc" },
+    skip: page * PAGE_SIZE,
+    take: PAGE_SIZE,
+  });
+
+  if (transactions.length === 0) {
+    const msg = "Nenhuma transação encontrada.";
+    return edit ? ctx.editMessageText(msg) : ctx.reply(msg);
+  }
+
+  const lines = transactions.map(formatTxLine);
+  const text = `Transações (${page + 1}/${totalPages}):\n\n${lines.join("\n")}`;
+
+  const buttons = [];
+  if (page > 0) {
+    buttons.push(Markup.button.callback("⬅️ Anterior", `page:${page - 1}`));
+  }
+  if (page < totalPages - 1) {
+    buttons.push(Markup.button.callback("Próxima ➡️", `page:${page + 1}`));
+  }
+
+  const keyboard = buttons.length > 0 ? Markup.inlineKeyboard(buttons) : undefined;
+
+  if (edit) {
+    await ctx.editMessageText(text, keyboard);
+  } else {
+    await ctx.reply(text, keyboard);
+  }
+}
+
+function progressBar(percentage: number): string {
+  const filled = Math.min(Math.round(percentage / 10), 10);
+  const empty = 10 - filled;
+  return "▓".repeat(filled) + "░".repeat(empty);
+}
