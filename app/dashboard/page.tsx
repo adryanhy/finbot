@@ -5,11 +5,15 @@ import {
   TrendingDown,
   TrendingUp,
   Wallet,
-  ArrowLeft,
-  ArrowRight,
+  ChevronLeft,
+  ChevronRight,
   Receipt,
+  LogOut,
+  PiggyBank,
 } from "lucide-react";
 import { CategoryChart } from "./category-chart";
+import { DailyChart } from "./daily-chart";
+import { ChatPanel } from "./chat-panel";
 
 interface Summary {
   month: number;
@@ -62,8 +66,6 @@ function formatDate(iso: string): string {
   return new Date(iso).toLocaleDateString("pt-BR", {
     day: "2-digit",
     month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
   });
 }
 
@@ -85,27 +87,32 @@ export default function DashboardPage() {
 
   const fetchData = useCallback(async () => {
     setLoading(true);
-    const [sumRes, txRes, budRes] = await Promise.all([
-      fetch(`/api/dashboard/summary?month=${month}&year=${year}`),
-      fetch(`/api/dashboard/transactions?month=${month}&year=${year}&page=${txPage}`),
-      fetch(`/api/dashboard/budgets`),
-    ]);
+    try {
+      const [sumRes, txRes, budRes] = await Promise.all([
+        fetch(`/api/dashboard/summary?month=${month}&year=${year}`),
+        fetch(
+          `/api/dashboard/transactions?month=${month}&year=${year}&page=${txPage}`
+        ),
+        fetch(`/api/dashboard/budgets`),
+      ]);
 
-    if (sumRes.status === 401) {
-      window.location.href = "/login";
-      return;
+      if (sumRes.status === 401) {
+        window.location.href = "/login";
+        return;
+      }
+
+      const [sumData, txResult, budData] = await Promise.all([
+        sumRes.json(),
+        txRes.json(),
+        budRes.json(),
+      ]);
+
+      setSummary(sumData);
+      setTxData(txResult);
+      setBudgets(budData.budgets || []);
+    } finally {
+      setLoading(false);
     }
-
-    const [sumData, txResult, budData] = await Promise.all([
-      sumRes.json(),
-      txRes.json(),
-      budRes.json(),
-    ]);
-
-    setSummary(sumData);
-    setTxData(txResult);
-    setBudgets(budData.budgets || []);
-    setLoading(false);
   }, [month, year, txPage]);
 
   useEffect(() => {
@@ -132,12 +139,9 @@ export default function DashboardPage() {
     setTxPage(1);
   }
 
-  if (loading && !summary) {
-    return (
-      <div className="flex flex-1 items-center justify-center bg-zinc-950">
-        <p className="text-zinc-500">Carregando...</p>
-      </div>
-    );
+  async function logout() {
+    await fetch("/api/auth/logout", { method: "POST" });
+    window.location.href = "/login";
   }
 
   const expChange = summary
@@ -147,82 +151,147 @@ export default function DashboardPage() {
     ? percentChange(summary.totalIncome, summary.prevTotalIncome)
     : null;
 
+  const isCurrentMonth =
+    month === now.getMonth() + 1 && year === now.getFullYear();
+
   return (
     <div className="min-h-screen bg-zinc-950 text-white">
-      <header className="border-b border-zinc-800 px-6 py-4">
+      {/* Header */}
+      <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-zinc-950/80 backdrop-blur-md px-4 sm:px-6 py-3">
         <div className="max-w-7xl mx-auto flex items-center justify-between">
-          <h1 className="text-xl font-bold">FinBot</h1>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-lg bg-emerald-600 flex items-center justify-center">
+              <PiggyBank size={18} />
+            </div>
+            <h1 className="text-lg font-bold tracking-tight">FinBot</h1>
+          </div>
+
+          <div className="flex items-center gap-1 bg-zinc-900 border border-zinc-800 rounded-lg px-1 py-1">
             <button
               onClick={prevMonth}
-              className="p-2 hover:bg-zinc-800 rounded-lg transition-colors"
+              aria-label="Mês anterior"
+              className="p-1.5 hover:bg-zinc-800 rounded-md transition-colors text-zinc-400 hover:text-white"
             >
-              <ArrowLeft size={16} />
+              <ChevronLeft size={16} />
             </button>
-            <span className="text-sm font-medium min-w-[140px] text-center">
+            <span className="text-sm font-medium min-w-32.5 text-center select-none">
               {MONTHS[month - 1]} {year}
             </span>
             <button
               onClick={nextMonth}
-              className="p-2 hover:bg-zinc-800 rounded-lg transition-colors"
+              disabled={isCurrentMonth}
+              aria-label="Próximo mês"
+              className="p-1.5 hover:bg-zinc-800 rounded-md transition-colors text-zinc-400 hover:text-white disabled:opacity-30 disabled:pointer-events-none"
             >
-              <ArrowRight size={16} />
+              <ChevronRight size={16} />
             </button>
           </div>
+
+          <button
+            onClick={logout}
+            aria-label="Sair"
+            className="flex items-center gap-2 px-3 py-2 text-sm text-zinc-400 hover:text-white hover:bg-zinc-800 rounded-lg transition-colors"
+          >
+            <LogOut size={15} />
+            <span className="hidden sm:inline">Sair</span>
+          </button>
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-6 py-6 space-y-6">
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-5">
         {/* Summary Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <Card
-            title="Receitas"
-            value={formatCurrency(summary?.totalIncome || 0)}
-            change={incChange}
-            changePositive={summary ? summary.totalIncome >= summary.prevTotalIncome : true}
-            icon={<TrendingUp size={20} className="text-emerald-400" />}
-            accent="emerald"
-          />
-          <Card
-            title="Gastos"
-            value={formatCurrency(summary?.totalExpenses || 0)}
-            change={expChange}
-            changePositive={summary ? summary.totalExpenses <= summary.prevTotalExpenses : true}
-            icon={<TrendingDown size={20} className="text-red-400" />}
-            accent="red"
-          />
-          <Card
-            title="Saldo"
-            value={formatCurrency(summary?.balance || 0)}
-            icon={<Wallet size={20} className="text-blue-400" />}
-            accent={(summary?.balance || 0) >= 0 ? "emerald" : "red"}
-          />
-          <Card
-            title="Transações"
-            value={String(summary?.transactionCount || 0)}
-            icon={<Receipt size={20} className="text-amber-400" />}
-            accent="amber"
-          />
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          {loading && !summary ? (
+            <>
+              <CardSkeleton /><CardSkeleton /><CardSkeleton /><CardSkeleton />
+            </>
+          ) : (
+            <>
+              <Card
+                title="Receitas"
+                value={formatCurrency(summary?.totalIncome || 0)}
+                change={incChange}
+                changePositive={
+                  summary
+                    ? summary.totalIncome >= summary.prevTotalIncome
+                    : true
+                }
+                icon={<TrendingUp size={18} className="text-emerald-400" />}
+              />
+              <Card
+                title="Gastos"
+                value={formatCurrency(summary?.totalExpenses || 0)}
+                change={expChange}
+                changePositive={
+                  summary
+                    ? summary.totalExpenses <= summary.prevTotalExpenses
+                    : true
+                }
+                icon={<TrendingDown size={18} className="text-red-400" />}
+              />
+              <Card
+                title="Saldo"
+                value={formatCurrency(summary?.balance || 0)}
+                valueClass={
+                  (summary?.balance || 0) >= 0
+                    ? "text-emerald-400"
+                    : "text-red-400"
+                }
+                icon={<Wallet size={18} className="text-blue-400" />}
+              />
+              <Card
+                title="Transações"
+                value={String(summary?.transactionCount || 0)}
+                icon={<Receipt size={18} className="text-amber-400" />}
+              />
+            </>
+          )}
         </div>
 
-        {/* Charts + Budgets Row */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Category Breakdown Chart */}
-          <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-6">
-            <h2 className="text-sm font-medium text-zinc-400 mb-4">
-              Gastos por Categoria
+        {/* Daily cash flow */}
+        <section className="bg-zinc-900 border border-zinc-800 rounded-xl p-5">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="text-sm font-medium text-zinc-300">
+              Fluxo diário
             </h2>
-            {summary && summary.categoryBreakdown.length > 0 ? (
+            <div className="flex items-center gap-4 text-xs text-zinc-500">
+              <span className="flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500" />
+                Receitas
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-red-500" />
+                Gastos
+              </span>
+            </div>
+          </div>
+          {loading && !summary ? (
+            <div className="h-64 animate-pulse bg-zinc-800/50 rounded-lg" />
+          ) : summary && summary.daily.some((d) => d.expense > 0 || d.income > 0) ? (
+            <DailyChart data={summary.daily} />
+          ) : (
+            <EmptyState message="Sem movimentações neste período." />
+          )}
+        </section>
+
+        {/* Category chart + Budgets */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <section className="bg-zinc-900 border border-zinc-800 rounded-xl p-5">
+            <h2 className="text-sm font-medium text-zinc-300 mb-4">
+              Gastos por categoria
+            </h2>
+            {loading && !summary ? (
+              <div className="h-48 animate-pulse bg-zinc-800/50 rounded-lg" />
+            ) : summary && summary.categoryBreakdown.length > 0 ? (
               <CategoryChart data={summary.categoryBreakdown} />
             ) : (
-              <p className="text-zinc-600 text-sm">Sem dados para exibir.</p>
+              <EmptyState message="Sem gastos neste período." />
             )}
-          </div>
+          </section>
 
-          {/* Budgets */}
-          <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-6">
-            <h2 className="text-sm font-medium text-zinc-400 mb-4">
-              Orçamentos do Mês
+          <section className="bg-zinc-900 border border-zinc-800 rounded-xl p-5">
+            <h2 className="text-sm font-medium text-zinc-300 mb-4">
+              Orçamentos do mês
             </h2>
             {budgets.length > 0 ? (
               <div className="space-y-4">
@@ -231,59 +300,72 @@ export default function DashboardPage() {
                 ))}
               </div>
             ) : (
-              <p className="text-zinc-600 text-sm">
-                Nenhum orçamento definido.
-                <br />
-                <span className="text-zinc-700">
-                  Defina pelo Telegram: &quot;orçamento alimentação 800&quot;
-                </span>
-              </p>
+              <EmptyState
+                message="Nenhum orçamento definido."
+                hint='Defina pelo Telegram: "orçamento alimentação 800"'
+              />
             )}
-          </div>
+          </section>
         </div>
 
-        {/* Transactions Table */}
-        <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-6">
-          <h2 className="text-sm font-medium text-zinc-400 mb-4">
-            Transações Recentes
+        {/* Transactions */}
+        <section className="bg-zinc-900 border border-zinc-800 rounded-xl p-5">
+          <h2 className="text-sm font-medium text-zinc-300 mb-4">
+            Transações
           </h2>
-          {txData && txData.transactions.length > 0 ? (
+          {loading && !txData ? (
+            <div className="space-y-2">
+              {[...Array(5)].map((_, i) => (
+                <div
+                  key={i}
+                  className="h-10 animate-pulse bg-zinc-800/50 rounded-lg"
+                />
+              ))}
+            </div>
+          ) : txData && txData.transactions.length > 0 ? (
             <>
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto -mx-5 px-5">
                 <table className="w-full text-sm">
                   <thead>
-                    <tr className="text-zinc-500 border-b border-zinc-800">
-                      <th className="text-left pb-3 font-medium">Data</th>
-                      <th className="text-left pb-3 font-medium">Categoria</th>
-                      <th className="text-left pb-3 font-medium">Descrição</th>
-                      <th className="text-left pb-3 font-medium">Pagamento</th>
-                      <th className="text-right pb-3 font-medium">Valor</th>
+                    <tr className="text-zinc-500 border-b border-zinc-800 text-xs uppercase tracking-wider">
+                      <th className="text-left pb-2.5 font-medium">Data</th>
+                      <th className="text-left pb-2.5 font-medium">Categoria</th>
+                      <th className="text-left pb-2.5 font-medium hidden sm:table-cell">
+                        Descrição
+                      </th>
+                      <th className="text-left pb-2.5 font-medium hidden md:table-cell">
+                        Pagamento
+                      </th>
+                      <th className="text-right pb-2.5 font-medium">Valor</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-800/50">
                     {txData.transactions.map((tx) => (
-                      <tr key={tx.id} className="hover:bg-zinc-800/30">
-                        <td className="py-3 text-zinc-400">
+                      <tr
+                        key={tx.id}
+                        className="hover:bg-zinc-800/30 transition-colors"
+                      >
+                        <td className="py-3 text-zinc-400 whitespace-nowrap">
                           {formatDate(tx.occurredAt)}
                         </td>
-                        <td className="py-3">
+                        <td className="py-3 whitespace-nowrap">
                           {tx.category?.emoji || ""}{" "}
                           {tx.category?.name || "Sem categoria"}
                         </td>
-                        <td className="py-3 text-zinc-400">
+                        <td className="py-3 text-zinc-400 hidden sm:table-cell max-w-60 truncate">
                           {tx.description || "—"}
                         </td>
-                        <td className="py-3 text-zinc-500 capitalize">
+                        <td className="py-3 text-zinc-500 capitalize hidden md:table-cell">
                           {tx.paymentMethod || "—"}
                         </td>
                         <td
-                          className={`py-3 text-right font-medium ${
+                          className={`py-3 text-right font-medium whitespace-nowrap tabular-nums ${
                             tx.type === "EXPENSE"
                               ? "text-red-400"
                               : "text-emerald-400"
                           }`}
                         >
-                          {tx.type === "EXPENSE" ? "-" : "+"}
+                          {tx.type === "EXPENSE" ? "−" : "+"}
                           {formatCurrency(tx.amount)}
                         </td>
                       </tr>
@@ -297,15 +379,15 @@ export default function DashboardPage() {
                   <span className="text-xs text-zinc-500">
                     {txData.total} transações
                   </span>
-                  <div className="flex gap-2">
+                  <div className="flex items-center gap-2">
                     <button
                       onClick={() => setTxPage(Math.max(1, txPage - 1))}
                       disabled={txPage <= 1}
-                      className="px-3 py-1 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-30 rounded transition-colors"
+                      className="px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-30 rounded-lg transition-colors"
                     >
                       Anterior
                     </button>
-                    <span className="px-3 py-1 text-xs text-zinc-500">
+                    <span className="text-xs text-zinc-500 tabular-nums">
                       {txPage}/{txData.totalPages}
                     </span>
                     <button
@@ -313,7 +395,7 @@ export default function DashboardPage() {
                         setTxPage(Math.min(txData.totalPages, txPage + 1))
                       }
                       disabled={txPage >= txData.totalPages}
-                      className="px-3 py-1 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-30 rounded transition-colors"
+                      className="px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-30 rounded-lg transition-colors"
                     >
                       Próxima
                     </button>
@@ -322,12 +404,12 @@ export default function DashboardPage() {
               )}
             </>
           ) : (
-            <p className="text-zinc-600 text-sm">
-              Nenhuma transação neste período.
-            </p>
+            <EmptyState message="Nenhuma transação neste período." />
           )}
-        </div>
+        </section>
       </main>
+
+      <ChatPanel />
     </div>
   );
 }
@@ -338,24 +420,28 @@ function Card({
   change,
   changePositive,
   icon,
-  accent,
+  valueClass = "",
 }: {
   title: string;
   value: string;
   change?: string | null;
   changePositive?: boolean;
   icon: React.ReactNode;
-  accent: string;
+  valueClass?: string;
 }) {
   return (
-    <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-5">
-      <div className="flex items-center justify-between mb-3">
-        <span className="text-xs font-medium text-zinc-500 uppercase tracking-wider">
+    <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 sm:p-5">
+      <div className="flex items-center justify-between mb-2">
+        <span className="text-[11px] font-medium text-zinc-500 uppercase tracking-wider">
           {title}
         </span>
         {icon}
       </div>
-      <p className="text-2xl font-bold">{value}</p>
+      <p
+        className={`text-lg sm:text-2xl font-bold tabular-nums truncate ${valueClass}`}
+      >
+        {value}
+      </p>
       {change && (
         <p
           className={`text-xs mt-1 ${
@@ -365,6 +451,24 @@ function Card({
           {change} vs mês anterior
         </p>
       )}
+    </div>
+  );
+}
+
+function CardSkeleton() {
+  return (
+    <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 sm:p-5">
+      <div className="h-3 w-16 animate-pulse bg-zinc-800 rounded mb-3" />
+      <div className="h-7 w-28 animate-pulse bg-zinc-800 rounded" />
+    </div>
+  );
+}
+
+function EmptyState({ message, hint }: { message: string; hint?: string }) {
+  return (
+    <div className="py-8 text-center">
+      <p className="text-zinc-500 text-sm">{message}</p>
+      {hint && <p className="text-zinc-700 text-xs mt-1">{hint}</p>}
     </div>
   );
 }
@@ -384,18 +488,18 @@ function BudgetRow({ budget }: { budget: Budget }) {
 
   return (
     <div>
-      <div className="flex items-center justify-between mb-1">
+      <div className="flex items-center justify-between mb-1.5">
         <span className="text-sm">
           {budget.category?.emoji || ""} {budget.category?.name || "Geral"}
         </span>
-        <span className={`text-xs ${textColor}`}>
+        <span className={`text-xs tabular-nums ${textColor}`}>
           {formatCurrency(budget.spent)} / {formatCurrency(budget.limit)} (
           {budget.percentage}%)
         </span>
       </div>
       <div className="w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
         <div
-          className={`h-full rounded-full transition-all ${barColor}`}
+          className={`h-full rounded-full transition-all duration-500 ${barColor}`}
           style={{ width: `${pct}%` }}
         />
       </div>
