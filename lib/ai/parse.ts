@@ -11,6 +11,7 @@ const TransactionSchema = z.object({
   paymentMethod: z.string().optional(),
   occurredAt: z.string().optional(),
   installments: z.number().int().min(2).max(72).optional(),
+  paidInstallments: z.number().int().min(0).optional(),
 });
 
 const QuerySchema = z.object({
@@ -136,6 +137,11 @@ export async function parseMessage(
                     description:
                       'Número de parcelas, APENAS se a compra for parcelada ("10x de 250", "em 3 vezes", "parcelado em 6x"). Omita para compras à vista.',
                   },
+                  paidInstallments: {
+                    type: "number",
+                    description:
+                      'Quantidade de parcelas JÁ PAGAS, se o usuário mencionar ("já paguei 2 parcelas", "faltam 4"). Se disser quantas faltam, calcule: pagas = total - restantes. Omita se não mencionado.',
+                  },
                 },
                 required: ["amount", "category"],
               },
@@ -248,7 +254,7 @@ Regras:
 - Se a mensagem for sobre ajuda, comandos, ou for genérica, use intent "ajuda" ou "desconhecido".
 - Se a mensagem mencionar recebimento, salário, renda, freelance → intent "registrar_receita".
 - Se a mensagem mencionar gasto, compra, pagamento → intent "registrar_gasto".
-- PARCELAMENTOS: "comprei celular em 10x de 250" → registrar_gasto com installments: 10 e amount: 250 (valor da parcela). "notebook 3000 em 6x" → installments: 6, amount: 500 (3000/6). O amount é sempre o valor DE CADA PARCELA.
+- PARCELAMENTOS: "comprei celular em 10x de 250" → registrar_gasto com installments: 10 e amount: 250 (valor da parcela). "notebook 3000 em 6x" → installments: 6, amount: 500 (3000/6). O amount é sempre o valor DE CADA PARCELA. Se mencionar parcelas já pagas ("já paguei 2", "estou na 3ª parcela" → 2 pagas), preencha paidInstallments.
 - RECORRÊNCIAS: se mencionar "todo mês", "todo dia X", "mensal", "assinatura", "recorrente", "fixo" → intent "registrar_recorrencia". Ex: "aluguel 1200 todo dia 5" → recurring com dayOfMonth: 5, type: EXPENSE. "recebo salário 5000 todo dia 1" → type: INCOME. Se não informar o dia, use o dia de hoje (máx 28).
 - Se a mensagem perguntar quanto gastou, saldo, resumo → intent "consultar".
 - Se mencionar editar, mudar, alterar, corrigir valor/categoria, "era X não Y", "muda pra X" → intent "editar". Extraia newAmount, newCategory ou newDescription.

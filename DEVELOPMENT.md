@@ -89,9 +89,16 @@ Assistente financeiro pessoal: bot de Telegram com NLP (Claude) + dashboard web 
 7. **Consultor respondia em Markdown** (`**negrito**`) que a UI renderiza como texto puro → instrução explícita no system prompt para não usar Markdown.
 8. **Logs do webhook mascarados** — o handler devolve `{ok: true}` mesmo em erro (para o Telegram não fazer retry infinito), o que esconde falhas. Diagnóstico exige `vercel logs`. Melhorable: alertar em canal separado.
 
+### Fase 7 — Gestão de parcelamentos
+- Parser entende parcelas já pagas no registro: "6x de 187,50, já paguei 2" desloca as datas para trás (2 parcelas em meses passados, próxima no mês seguinte)
+- Edição de parcelamento pela UI do dashboard: descrição e slider de "parcelas já pagas" (`PATCH /api/dashboard/installments/[id]` reposiciona as datas de todas as parcelas)
+- Exclusão do plano inteiro pela UI (`DELETE` remove plano + todas as parcelas, em transação)
+- Bug que motivou: bot registrou parcelamento ignorando "já paguei 2 parcelas" e a tentativa de correção via texto ("altere isso") caiu no fluxo de edição comum, mudando só a descrição da última parcela
+
 ## Dívidas técnicas / pontos de atenção
 
-- Excluir "a última" de um parcelamento apaga só uma parcela, não o plano inteiro.
+- Excluir "a última" de um parcelamento pelo BOT apaga só uma parcela; o plano inteiro só é excluível pela UI do dashboard.
+- Edição de parcelamento via texto no Telegram não é suportada (só descrição/valor da última transação); usar a UI.
 - Histórico do chat IA não persiste (sessionStorage; fecha a aba, perde).
 - O dashboard agrega todos os usuários (mono-usuário na prática; multi-usuário exigiria auth por usuário).
 - Edição via texto sempre edita a **última** transação criada (`createdAt` mais recente), não necessariamente a que o usuário quer.

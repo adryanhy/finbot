@@ -10,6 +10,10 @@ import {
   Receipt,
   LogOut,
   PiggyBank,
+  Pencil,
+  Trash2,
+  Check,
+  X,
 } from "lucide-react";
 import { CategoryChart } from "./category-chart";
 import { DailyChart } from "./daily-chart";
@@ -364,7 +368,11 @@ export default function DashboardPage() {
                 {commitments.installments.length > 0 ? (
                   <div className="space-y-4">
                     {commitments.installments.map((inst) => (
-                      <InstallmentRow key={inst.id} plan={inst} />
+                      <InstallmentRow
+                        key={inst.id}
+                        plan={inst}
+                        onChanged={fetchData}
+                      />
                     ))}
                   </div>
                 ) : (
@@ -589,7 +597,18 @@ function EmptyState({ message, hint }: { message: string; hint?: string }) {
   );
 }
 
-function InstallmentRow({ plan }: { plan: InstallmentPlan }) {
+function InstallmentRow({
+  plan,
+  onChanged,
+}: {
+  plan: InstallmentPlan;
+  onChanged: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [description, setDescription] = useState(plan.description);
+  const [paidCount, setPaidCount] = useState(plan.paidCount);
+  const [saving, setSaving] = useState(false);
+
   const pct = Math.round((plan.paidCount / plan.count) * 100);
   const lastDate = plan.lastDate
     ? new Date(plan.lastDate).toLocaleDateString("pt-BR", {
@@ -598,15 +617,118 @@ function InstallmentRow({ plan }: { plan: InstallmentPlan }) {
       })
     : null;
 
+  async function save() {
+    setSaving(true);
+    try {
+      const body: { description?: string; paidCount?: number } = {};
+      if (description.trim() && description.trim() !== plan.description) {
+        body.description = description.trim();
+      }
+      if (paidCount !== plan.paidCount) {
+        body.paidCount = paidCount;
+      }
+      if (Object.keys(body).length > 0) {
+        await fetch(`/api/dashboard/installments/${plan.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        onChanged();
+      }
+      setEditing(false);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function remove() {
+    if (
+      !window.confirm(
+        `Excluir o parcelamento "${plan.description}" e todas as suas ${plan.count} parcelas?`
+      )
+    ) {
+      return;
+    }
+    await fetch(`/api/dashboard/installments/${plan.id}`, {
+      method: "DELETE",
+    });
+    onChanged();
+  }
+
+  if (editing) {
+    return (
+      <div className="bg-zinc-800/40 border border-zinc-700/50 rounded-lg p-3 space-y-3">
+        <div>
+          <label className="block text-[11px] text-zinc-500 mb-1">
+            Descrição
+          </label>
+          <input
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            className="w-full px-2.5 py-1.5 text-sm bg-zinc-900 border border-zinc-700 rounded-md text-white focus:outline-none focus:border-emerald-500"
+          />
+        </div>
+        <div>
+          <label className="block text-[11px] text-zinc-500 mb-1">
+            Parcelas já pagas ({paidCount} de {plan.count})
+          </label>
+          <input
+            type="range"
+            min={0}
+            max={plan.count}
+            value={paidCount}
+            onChange={(e) => setPaidCount(Number(e.target.value))}
+            className="w-full accent-emerald-500"
+          />
+        </div>
+        <div className="flex justify-end gap-2">
+          <button
+            onClick={() => {
+              setEditing(false);
+              setDescription(plan.description);
+              setPaidCount(plan.paidCount);
+            }}
+            className="flex items-center gap-1 px-2.5 py-1.5 text-xs text-zinc-400 hover:text-white hover:bg-zinc-700 rounded-md transition-colors"
+          >
+            <X size={13} /> Cancelar
+          </button>
+          <button
+            onClick={save}
+            disabled={saving}
+            className="flex items-center gap-1 px-2.5 py-1.5 text-xs bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-md transition-colors"
+          >
+            <Check size={13} /> {saving ? "Salvando..." : "Salvar"}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div>
+    <div className="group">
       <div className="flex items-center justify-between mb-1.5">
         <span className="text-sm truncate">
           {plan.category?.emoji || "💳"} {plan.description}
         </span>
-        <span className="text-xs text-zinc-400 tabular-nums whitespace-nowrap ml-2">
-          {plan.paidCount}/{plan.count} ×{" "}
-          {formatCurrency(plan.amountPerInstallment)}
+        <span className="flex items-center gap-1 whitespace-nowrap ml-2">
+          <span className="text-xs text-zinc-400 tabular-nums">
+            {plan.paidCount}/{plan.count} ×{" "}
+            {formatCurrency(plan.amountPerInstallment)}
+          </span>
+          <button
+            onClick={() => setEditing(true)}
+            aria-label="Editar parcelamento"
+            className="p-1 text-zinc-600 hover:text-zinc-300 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+          >
+            <Pencil size={13} />
+          </button>
+          <button
+            onClick={remove}
+            aria-label="Excluir parcelamento"
+            className="p-1 text-zinc-600 hover:text-red-400 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+          >
+            <Trash2 size={13} />
+          </button>
         </span>
       </div>
       <div className="w-full h-2 bg-zinc-800 rounded-full overflow-hidden">

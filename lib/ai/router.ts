@@ -128,6 +128,7 @@ async function handleRegister(
         rawMessage,
         baseMsgId: msgId,
         firstDate: occurredAt,
+        paidInstallments: tx.paidInstallments,
       });
       results.push(line);
       continue;
@@ -201,6 +202,7 @@ async function createInstallmentPlan(input: {
   rawMessage: string;
   baseMsgId: string;
   firstDate: Date;
+  paidInstallments?: number;
 }): Promise<string> {
   const total = input.amountPerInstallment * input.count;
 
@@ -209,6 +211,15 @@ async function createInstallmentPlan(input: {
   });
   if (existing) return "(parcelamento já registrado)";
 
+  // Parcelas já pagas: desloca o início para trás, de modo que a parcela
+  // K caia no mês atual (paga) e a K+1 no mês seguinte.
+  const paid = Math.min(
+    Math.max(input.paidInstallments || 0, 0),
+    input.count - 1
+  );
+  const firstDate =
+    paid >= 1 ? addMonthsClamped(input.firstDate, -(paid - 1)) : input.firstDate;
+
   const installment = await prisma.installment.create({
     data: {
       userId: input.userId,
@@ -216,7 +227,7 @@ async function createInstallmentPlan(input: {
       totalAmount: new Prisma.Decimal(total),
       count: input.count,
       categoryId: input.categoryId,
-      firstDate: input.firstDate,
+      firstDate,
     },
   });
 
@@ -230,14 +241,18 @@ async function createInstallmentPlan(input: {
       paymentMethod: input.paymentMethod,
       rawMessage: input.rawMessage,
       telegramMessageId: `${input.baseMsgId}_p${i + 1}`,
-      occurredAt: addMonthsClamped(input.firstDate, i),
+      occurredAt: addMonthsClamped(firstDate, i),
       installmentId: installment.id,
       installmentNumber: i + 1,
     })),
   });
 
-  const lastDate = addMonthsClamped(input.firstDate, input.count - 1);
-  return `💳 ${formatCurrency(input.amountPerInstallment)} × ${input.count} — ${input.categoryLabel}${input.description ? ` — ${input.description}` : ""}\nTotal: ${formatCurrency(total)} | Última parcela: ${lastDate.toLocaleDateString("pt-BR", { month: "2-digit", year: "numeric" })}`;
+  const lastDate = addMonthsClamped(firstDate, input.count - 1);
+  let text = `💳 ${formatCurrency(input.amountPerInstallment)} × ${input.count} — ${input.categoryLabel}${input.description ? ` — ${input.description}` : ""}\nTotal: ${formatCurrency(total)} | Última parcela: ${lastDate.toLocaleDateString("pt-BR", { month: "2-digit", year: "numeric" })}`;
+  if (paid >= 1) {
+    text += `\n${paid} parcela${paid > 1 ? "s" : ""} já paga${paid > 1 ? "s" : ""} | Restante: ${formatCurrency(input.amountPerInstallment * (input.count - paid))}`;
+  }
+  return text;
 }
 
 async function handleRecurring(
