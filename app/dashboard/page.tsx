@@ -53,6 +53,33 @@ interface Budget {
   percentage: number;
 }
 
+interface InstallmentPlan {
+  id: string;
+  description: string;
+  category: { name: string; emoji: string | null } | null;
+  totalAmount: number;
+  amountPerInstallment: number;
+  count: number;
+  paidCount: number;
+  remaining: number;
+  lastDate: string | null;
+}
+
+interface Recurring {
+  id: string;
+  type: "EXPENSE" | "INCOME";
+  amount: number;
+  category: { name: string; emoji: string | null } | null;
+  description: string | null;
+  dayOfMonth: number;
+}
+
+interface Commitments {
+  installments: InstallmentPlan[];
+  recurrings: Recurring[];
+  monthlyCommitted: number;
+}
+
 const MONTHS = [
   "Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho",
   "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro",
@@ -82,18 +109,20 @@ export default function DashboardPage() {
   const [summary, setSummary] = useState<Summary | null>(null);
   const [txData, setTxData] = useState<TransactionsResponse | null>(null);
   const [budgets, setBudgets] = useState<Budget[]>([]);
+  const [commitments, setCommitments] = useState<Commitments | null>(null);
   const [txPage, setTxPage] = useState(1);
   const [loading, setLoading] = useState(true);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const [sumRes, txRes, budRes] = await Promise.all([
+      const [sumRes, txRes, budRes, comRes] = await Promise.all([
         fetch(`/api/dashboard/summary?month=${month}&year=${year}`),
         fetch(
           `/api/dashboard/transactions?month=${month}&year=${year}&page=${txPage}`
         ),
         fetch(`/api/dashboard/budgets`),
+        fetch(`/api/dashboard/commitments`),
       ]);
 
       if (sumRes.status === 401) {
@@ -101,15 +130,17 @@ export default function DashboardPage() {
         return;
       }
 
-      const [sumData, txResult, budData] = await Promise.all([
+      const [sumData, txResult, budData, comData] = await Promise.all([
         sumRes.json(),
         txRes.json(),
         budRes.json(),
+        comRes.json(),
       ]);
 
       setSummary(sumData);
       setTxData(txResult);
       setBudgets(budData.budgets || []);
+      setCommitments(comData);
     } finally {
       setLoading(false);
     }
@@ -308,6 +339,91 @@ export default function DashboardPage() {
           </section>
         </div>
 
+        {/* Installments + Recurrings */}
+        {commitments &&
+          (commitments.installments.length > 0 ||
+            commitments.recurrings.length > 0) && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              <section className="bg-zinc-900 border border-zinc-800 rounded-xl p-5">
+                <div className="flex items-center justify-between mb-4">
+                  <h2 className="text-sm font-medium text-zinc-300">
+                    Parcelamentos ativos
+                  </h2>
+                  {commitments.installments.length > 0 && (
+                    <span className="text-xs text-zinc-500">
+                      {formatCurrency(
+                        commitments.installments.reduce(
+                          (s, i) => s + i.remaining,
+                          0
+                        )
+                      )}{" "}
+                      restante
+                    </span>
+                  )}
+                </div>
+                {commitments.installments.length > 0 ? (
+                  <div className="space-y-4">
+                    {commitments.installments.map((inst) => (
+                      <InstallmentRow key={inst.id} plan={inst} />
+                    ))}
+                  </div>
+                ) : (
+                  <EmptyState
+                    message="Nenhum parcelamento ativo."
+                    hint='Registre pelo Telegram: "celular em 10x de 250"'
+                  />
+                )}
+              </section>
+
+              <section className="bg-zinc-900 border border-zinc-800 rounded-xl p-5">
+                <div className="flex items-center justify-between mb-4">
+                  <h2 className="text-sm font-medium text-zinc-300">
+                    Recorrências mensais
+                  </h2>
+                  <span className="text-xs text-zinc-500">
+                    {formatCurrency(commitments.monthlyCommitted)}/mês
+                    comprometido
+                  </span>
+                </div>
+                {commitments.recurrings.length > 0 ? (
+                  <div className="space-y-2.5">
+                    {commitments.recurrings.map((rec) => (
+                      <div
+                        key={rec.id}
+                        className="flex items-center justify-between text-sm py-1.5"
+                      >
+                        <span className="flex items-center gap-2">
+                          <span className="text-zinc-600 text-xs tabular-nums w-12">
+                            dia {rec.dayOfMonth}
+                          </span>
+                          {rec.category?.emoji || ""}{" "}
+                          {rec.description ||
+                            rec.category?.name ||
+                            "Sem descrição"}
+                        </span>
+                        <span
+                          className={`font-medium tabular-nums ${
+                            rec.type === "EXPENSE"
+                              ? "text-red-400"
+                              : "text-emerald-400"
+                          }`}
+                        >
+                          {rec.type === "EXPENSE" ? "−" : "+"}
+                          {formatCurrency(rec.amount)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <EmptyState
+                    message="Nenhuma recorrência ativa."
+                    hint='Crie pelo Telegram: "aluguel 1200 todo dia 5"'
+                  />
+                )}
+              </section>
+            </div>
+          )}
+
         {/* Transactions */}
         <section className="bg-zinc-900 border border-zinc-800 rounded-xl p-5">
           <h2 className="text-sm font-medium text-zinc-300 mb-4">
@@ -469,6 +585,40 @@ function EmptyState({ message, hint }: { message: string; hint?: string }) {
     <div className="py-8 text-center">
       <p className="text-zinc-500 text-sm">{message}</p>
       {hint && <p className="text-zinc-700 text-xs mt-1">{hint}</p>}
+    </div>
+  );
+}
+
+function InstallmentRow({ plan }: { plan: InstallmentPlan }) {
+  const pct = Math.round((plan.paidCount / plan.count) * 100);
+  const lastDate = plan.lastDate
+    ? new Date(plan.lastDate).toLocaleDateString("pt-BR", {
+        month: "2-digit",
+        year: "numeric",
+      })
+    : null;
+
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-1.5">
+        <span className="text-sm truncate">
+          {plan.category?.emoji || "💳"} {plan.description}
+        </span>
+        <span className="text-xs text-zinc-400 tabular-nums whitespace-nowrap ml-2">
+          {plan.paidCount}/{plan.count} ×{" "}
+          {formatCurrency(plan.amountPerInstallment)}
+        </span>
+      </div>
+      <div className="w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
+        <div
+          className="h-full rounded-full bg-blue-500 transition-all duration-500"
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+      <div className="flex justify-between mt-1 text-[11px] text-zinc-600">
+        <span>Total: {formatCurrency(plan.totalAmount)}</span>
+        {lastDate && <span>Termina em {lastDate}</span>}
+      </div>
     </div>
   );
 }

@@ -75,6 +75,15 @@ Registrar receitas:
 Múltiplas transações:
   "200 no rango e 50 no uber"
 
+Parcelamentos:
+  "celular em 10x de 250"
+  "notebook 3000 em 6x"
+
+Recorrências mensais:
+  "aluguel 1200 todo dia 5"
+  "recebo salário 5000 todo dia 1"
+  "assinatura netflix 39,90"
+
 Editar/Excluir:
   "muda pra 250" (edita a última)
   "era transporte, não alimentação"
@@ -92,6 +101,7 @@ Comandos:
   /resumo - Saldo e gastos do mês
   /mes - Detalhamento do mês
   /ultimas - Últimas transações
+  /recorrentes - Recorrências ativas
   /orcamento - Progresso do orçamento
   /ajuda - Esta mensagem`
     );
@@ -137,6 +147,38 @@ Comandos:
     if (!user) return void (await ctx.reply("Use /start primeiro."));
 
     await sendPage(ctx, user.id, 0);
+  });
+
+  bot.command("recorrentes", async (ctx) => {
+    const user = await getUser(String(ctx.from.id));
+    if (!user) return void (await ctx.reply("Use /start primeiro."));
+
+    const recurrings = await prisma.recurringTransaction.findMany({
+      where: { userId: user.id, active: true },
+      include: { category: true },
+      orderBy: { dayOfMonth: "asc" },
+    });
+
+    if (recurrings.length === 0) {
+      return void (await ctx.reply(
+        'Nenhuma recorrência ativa.\nCrie com: "aluguel 1200 todo dia 5"'
+      ));
+    }
+
+    for (const rec of recurrings) {
+      const icon = rec.type === "EXPENSE" ? "💸" : "💰";
+      const emoji = rec.category?.emoji || "";
+      const amount = Number(rec.amount).toLocaleString("pt-BR", {
+        style: "currency",
+        currency: "BRL",
+      });
+      await ctx.reply(
+        `🔁 ${icon} ${amount} — ${emoji} ${rec.category?.name || "Sem categoria"}${rec.description ? ` — ${rec.description}` : ""} — todo dia ${rec.dayOfMonth}`,
+        Markup.inlineKeyboard([
+          Markup.button.callback("🚫 Cancelar recorrência", `rcancel:${rec.id}`),
+        ])
+      );
+    }
   });
 
   bot.command("orcamento", async (ctx) => {
@@ -301,6 +343,26 @@ Comandos:
       );
     } catch {
       await ctx.answerCbQuery("Erro ao atualizar categoria.");
+    }
+  });
+
+  bot.action(/^rcancel:(.+)$/, async (ctx) => {
+    const recurringId = ctx.match[1];
+    try {
+      const rec = await prisma.recurringTransaction.update({
+        where: { id: recurringId },
+        data: { active: false },
+        include: { category: true },
+      });
+      const amount = Number(rec.amount).toLocaleString("pt-BR", {
+        style: "currency",
+        currency: "BRL",
+      });
+      await ctx.editMessageText(
+        `🚫 Recorrência cancelada: ${amount} — ${rec.category?.name || "Sem categoria"}${rec.description ? ` — ${rec.description}` : ""}`
+      );
+    } catch {
+      await ctx.answerCbQuery("Recorrência não encontrada.");
     }
   });
 

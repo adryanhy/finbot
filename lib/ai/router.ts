@@ -27,6 +27,8 @@ export async function handleIntent(
     case "registrar_gasto":
     case "registrar_receita":
       return handleRegister(parsed, userId, telegramMessageId, rawMessage);
+    case "registrar_recorrencia":
+      return handleRecurring(parsed, userId, rawMessage);
     case "consultar":
       return handleQuery(parsed, userId);
     case "editar":
@@ -42,8 +44,9 @@ export async function handleIntent(
 - "gastei 200 no restaurante"
 - "recebi salário 5000"
 - "200 no mercado e 50 no uber"
+- "celular em 10x de 250" (parcelado)
+- "aluguel 1200 todo dia 5" (recorrente)
 - "quanto gastei esse mês?"
-- "resumo do mês"
 - "muda pra 250" (edita a última)
 - "apaga a última"
 - "orçamento alimentação 800"
@@ -52,6 +55,7 @@ Comandos:
 /resumo - Saldo e gastos do mês
 /mes - Detalhamento do mês
 /ultimas - Últimas transações
+/recorrentes - Recorrências ativas
 /orcamento - Progresso do orçamento
 /ajuda - Esta mensagem`,
       };
@@ -112,6 +116,23 @@ async function handleRegister(
 
     const occurredAt = tx.occurredAt ? new Date(tx.occurredAt) : new Date();
 
+    if (tx.installments && tx.installments >= 2 && type === "EXPENSE") {
+      const line = await createInstallmentPlan({
+        userId,
+        amountPerInstallment: tx.amount,
+        count: tx.installments,
+        categoryId: finalCategory?.id,
+        categoryLabel: `${finalCategory?.emoji || ""} ${finalCategory?.name || "Sem categoria"}`.trim(),
+        description: tx.description,
+        paymentMethod: tx.paymentMethod,
+        rawMessage,
+        baseMsgId: msgId,
+        firstDate: occurredAt,
+      });
+      results.push(line);
+      continue;
+    }
+
     const transaction = await prisma.transaction.create({
       data: {
         userId,
@@ -153,6 +174,163 @@ async function handleRegister(
     text: `${header}${results.join("\n")}`,
     transactionId: lastTransactionId,
   };
+}
+
+function addMonthsClamped(date: Date, months: number): Date {
+  const result = new Date(date);
+  const day = result.getDate();
+  result.setDate(1);
+  result.setMonth(result.getMonth() + months);
+  const lastDay = new Date(
+    result.getFullYear(),
+    result.getMonth() + 1,
+    0
+  ).getDate();
+  result.setDate(Math.min(day, lastDay));
+  return result;
+}
+
+async function createInstallmentPlan(input: {
+  userId: string;
+  amountPerInstallment: number;
+  count: number;
+  categoryId?: string;
+  categoryLabel: string;
+  description?: string;
+  paymentMethod?: string;
+  rawMessage: string;
+  baseMsgId: string;
+  firstDate: Date;
+}): Promise<string> {
+  const total = input.amountPerInstallment * input.count;
+
+  const existing = await prisma.transaction.findUnique({
+    where: { telegramMessageId: `${input.baseMsgId}_p1` },
+  });
+  if (existing) return "(parcelamento já registrado)";
+
+  const installment = await prisma.installment.create({
+    data: {
+      userId: input.userId,
+      description: input.description || "Compra parcelada",
+      totalAmount: new Prisma.Decimal(total),
+      count: input.count,
+      categoryId: input.categoryId,
+      firstDate: input.firstDate,
+    },
+  });
+
+  await prisma.transaction.createMany({
+    data: Array.from({ length: input.count }, (_, i) => ({
+      userId: input.userId,
+      type: "EXPENSE" as const,
+      amount: new Prisma.Decimal(input.amountPerInstallment),
+      categoryId: input.categoryId,
+      description: `${input.description || "Parcela"} (${i + 1}/${input.count})`,
+      paymentMethod: input.paymentMethod,
+      rawMessage: input.rawMessage,
+      telegramMessageId: `${input.baseMsgId}_p${i + 1}`,
+      occurredAt: addMonthsClamped(input.firstDate, i),
+      installmentId: installment.id,
+      installmentNumber: i + 1,
+    })),
+  });
+
+  const lastDate = addMonthsClamped(input.firstDate, input.count - 1);
+  return `💳 ${formatCurrency(input.amountPerInstallment)} × ${input.count} — ${input.categoryLabel}${input.description ? ` — ${input.description}` : ""}\nTotal: ${formatCurrency(total)} | Última parcela: ${lastDate.toLocaleDateString("pt-BR", { month: "2-digit", year: "numeric" })}`;
+}
+
+async function handleRecurring(
+  parsed: ParsedMessage,
+  userId: string,
+  rawMessage: string
+): Promise<RouterResult> {
+  if (!parsed.recurring) {
+    return {
+      text: 'Diga o valor, a categoria e o dia. Ex: "aluguel 1200 todo dia 5"',
+    };
+  }
+
+  const rec = parsed.recurring;
+
+  const category = await prisma.category.findFirst({
+    where: {
+      name: { equals: rec.category, mode: "insensitive" },
+      type: rec.type,
+    },
+  });
+
+  const fallback = await prisma.category.findFirst({
+    where: { name: rec.type === "EXPENSE" ? "Outros" : "Outros Receita" },
+  });
+
+  const finalCategory = category || fallback;
+
+  const recurring = await prisma.recurringTransaction.create({
+    data: {
+      userId,
+      type: rec.type,
+      amount: new Prisma.Decimal(rec.amount),
+      categoryId: finalCategory?.id,
+      description: rec.description,
+      dayOfMonth: rec.dayOfMonth,
+    },
+  });
+
+  const icon = rec.type === "EXPENSE" ? "💸" : "💰";
+  const emoji = finalCategory?.emoji || "";
+  let text = `🔁 Recorrência criada:\n${icon} ${formatCurrency(rec.amount)} — ${emoji} ${finalCategory?.name || "Sem categoria"}${rec.description ? ` — ${rec.description}` : ""} — todo dia ${rec.dayOfMonth}`;
+
+  // Se o dia já passou (ou é hoje) neste mês, lança a ocorrência imediatamente
+  const now = new Date();
+  if (rec.dayOfMonth <= now.getDate()) {
+    const posted = await postRecurringOccurrence(
+      recurring.id,
+      now.getFullYear(),
+      now.getMonth() + 1
+    );
+    if (posted) {
+      text += `\n\n✅ Lançamento deste mês registrado (dia ${rec.dayOfMonth}).`;
+    }
+  } else {
+    text += `\n\nPróximo lançamento: dia ${rec.dayOfMonth} deste mês.`;
+  }
+
+  return { text };
+}
+
+export async function postRecurringOccurrence(
+  recurringId: string,
+  year: number,
+  month: number
+): Promise<boolean> {
+  const recurring = await prisma.recurringTransaction.findUnique({
+    where: { id: recurringId },
+  });
+  if (!recurring || !recurring.active) return false;
+
+  const dedupeId = `recurring_${recurringId}_${year}_${month}`;
+  const existing = await prisma.transaction.findUnique({
+    where: { telegramMessageId: dedupeId },
+  });
+  if (existing) return false;
+
+  await prisma.transaction.create({
+    data: {
+      userId: recurring.userId,
+      type: recurring.type,
+      amount: recurring.amount,
+      categoryId: recurring.categoryId,
+      description: recurring.description
+        ? `${recurring.description} (recorrente)`
+        : "Lançamento recorrente",
+      rawMessage: `[recorrência automática] ${recurring.description || ""}`,
+      telegramMessageId: dedupeId,
+      occurredAt: new Date(year, month - 1, recurring.dayOfMonth, 12, 0, 0),
+    },
+  });
+
+  return true;
 }
 
 async function handleEdit(

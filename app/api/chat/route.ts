@@ -139,6 +139,48 @@ async function getBudgets(month: number, year: number) {
   );
 }
 
+async function getCommitments() {
+  const now = new Date();
+  const [installments, recurrings] = await Promise.all([
+    prisma.installment.findMany({
+      include: {
+        category: true,
+        transactions: { select: { occurredAt: true } },
+      },
+    }),
+    prisma.recurringTransaction.findMany({
+      where: { active: true },
+      include: { category: true },
+    }),
+  ]);
+
+  return {
+    installments: installments
+      .map((inst) => {
+        const paidCount = inst.transactions.filter(
+          (t) => t.occurredAt <= now
+        ).length;
+        return {
+          description: inst.description,
+          category: inst.category?.name || "Sem categoria",
+          totalAmount: Number(inst.totalAmount),
+          installmentValue: Number(inst.totalAmount) / inst.count,
+          paidInstallments: paidCount,
+          totalInstallments: inst.count,
+          remainingAmount: Number(inst.totalAmount) * (1 - paidCount / inst.count),
+        };
+      })
+      .filter((i) => i.paidInstallments < i.totalInstallments),
+    monthlyRecurrings: recurrings.map((r) => ({
+      type: r.type,
+      amount: Number(r.amount),
+      category: r.category?.name || "Sem categoria",
+      description: r.description,
+      dayOfMonth: r.dayOfMonth,
+    })),
+  };
+}
+
 const tools: Anthropic.Tool[] = [
   {
     name: "get_financial_summary",
@@ -192,6 +234,15 @@ const tools: Anthropic.Tool[] = [
       required: ["month", "year"],
     },
   },
+  {
+    name: "get_commitments",
+    description:
+      "Retorna os compromissos financeiros futuros: parcelamentos ativos (com parcelas pagas/restantes) e transações recorrentes mensais (aluguel, salário, assinaturas). Útil para analisar renda comprometida.",
+    input_schema: {
+      type: "object" as const,
+      properties: {},
+    },
+  },
 ];
 
 async function executeTool(
@@ -218,6 +269,8 @@ async function executeTool(
         return JSON.stringify(
           await getBudgets(Number(input.month), Number(input.year))
         );
+      case "get_commitments":
+        return JSON.stringify(await getCommitments());
       default:
         return JSON.stringify({ error: `Ferramenta desconhecida: ${name}` });
     }

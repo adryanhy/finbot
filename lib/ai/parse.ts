@@ -10,6 +10,7 @@ const TransactionSchema = z.object({
   description: z.string().optional(),
   paymentMethod: z.string().optional(),
   occurredAt: z.string().optional(),
+  installments: z.number().int().min(2).max(72).optional(),
 });
 
 const QuerySchema = z.object({
@@ -29,10 +30,19 @@ const BudgetSchema = z.object({
   amount: z.number().positive(),
 });
 
+const RecurringSchema = z.object({
+  amount: z.number().positive(),
+  category: z.string(),
+  description: z.string().optional(),
+  dayOfMonth: z.number().int().min(1).max(28),
+  type: z.enum(["EXPENSE", "INCOME"]),
+});
+
 export const ParsedMessageSchema = z.object({
   intent: z.enum([
     "registrar_gasto",
     "registrar_receita",
+    "registrar_recorrencia",
     "consultar",
     "editar",
     "excluir",
@@ -44,6 +54,7 @@ export const ParsedMessageSchema = z.object({
   query: QuerySchema.optional(),
   edit: EditSchema.optional(),
   budget: BudgetSchema.optional(),
+  recurring: RecurringSchema.optional(),
   confidence: z.number().min(0).max(1),
   clarificationNeeded: z.string().optional(),
 });
@@ -80,6 +91,7 @@ export async function parseMessage(
               enum: [
                 "registrar_gasto",
                 "registrar_receita",
+                "registrar_recorrencia",
                 "consultar",
                 "editar",
                 "excluir",
@@ -98,7 +110,8 @@ export async function parseMessage(
                 properties: {
                   amount: {
                     type: "number",
-                    description: "Valor da transação (sempre positivo).",
+                    description:
+                      "Valor da transação (sempre positivo). Se for compra parcelada, este é o valor DE CADA PARCELA (divida o total pelo número de parcelas se o usuário informou o total).",
                   },
                   category: {
                     type: "string",
@@ -117,6 +130,11 @@ export async function parseMessage(
                   occurredAt: {
                     type: "string",
                     description: `Data/hora da transação em formato ISO 8601. Para datas relativas ("ontem", "semana passada"), resolva usando o fuso America/Sao_Paulo. Momento atual: ${nowISO}`,
+                  },
+                  installments: {
+                    type: "number",
+                    description:
+                      'Número de parcelas, APENAS se a compra for parcelada ("10x de 250", "em 3 vezes", "parcelado em 6x"). Omita para compras à vista.',
                   },
                 },
                 required: ["amount", "category"],
@@ -170,6 +188,37 @@ export async function parseMessage(
               },
               required: ["category", "amount"],
             },
+            recurring: {
+              type: "object",
+              description:
+                "Dados de transação recorrente mensal (quando intent é registrar_recorrencia). Ex: aluguel, salário, assinaturas.",
+              properties: {
+                amount: {
+                  type: "number",
+                  description: "Valor mensal da recorrência.",
+                },
+                category: {
+                  type: "string",
+                  description: `Categoria. Deve ser uma das existentes: ${categoryList}.`,
+                },
+                description: {
+                  type: "string",
+                  description: "Descrição (ex: aluguel, Netflix, salário).",
+                },
+                dayOfMonth: {
+                  type: "number",
+                  description:
+                    "Dia do mês em que a recorrência acontece (1-28). Se o usuário não informar, use o dia de hoje (máximo 28).",
+                },
+                type: {
+                  type: "string",
+                  enum: ["EXPENSE", "INCOME"],
+                  description:
+                    "EXPENSE para gastos recorrentes (aluguel, assinatura), INCOME para receitas recorrentes (salário).",
+                },
+              },
+              required: ["amount", "category", "dayOfMonth", "type"],
+            },
             confidence: {
               type: "number",
               description: "Nível de confiança na interpretação, de 0 a 1.",
@@ -199,6 +248,8 @@ Regras:
 - Se a mensagem for sobre ajuda, comandos, ou for genérica, use intent "ajuda" ou "desconhecido".
 - Se a mensagem mencionar recebimento, salário, renda, freelance → intent "registrar_receita".
 - Se a mensagem mencionar gasto, compra, pagamento → intent "registrar_gasto".
+- PARCELAMENTOS: "comprei celular em 10x de 250" → registrar_gasto com installments: 10 e amount: 250 (valor da parcela). "notebook 3000 em 6x" → installments: 6, amount: 500 (3000/6). O amount é sempre o valor DE CADA PARCELA.
+- RECORRÊNCIAS: se mencionar "todo mês", "todo dia X", "mensal", "assinatura", "recorrente", "fixo" → intent "registrar_recorrencia". Ex: "aluguel 1200 todo dia 5" → recurring com dayOfMonth: 5, type: EXPENSE. "recebo salário 5000 todo dia 1" → type: INCOME. Se não informar o dia, use o dia de hoje (máx 28).
 - Se a mensagem perguntar quanto gastou, saldo, resumo → intent "consultar".
 - Se mencionar editar, mudar, alterar, corrigir valor/categoria, "era X não Y", "muda pra X" → intent "editar". Extraia newAmount, newCategory ou newDescription.
 - Se mencionar apagar, excluir, deletar, cancelar a última → intent "excluir".
