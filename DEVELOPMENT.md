@@ -95,6 +95,23 @@ Assistente financeiro pessoal: bot de Telegram com NLP (Claude) + dashboard web 
 - Exclusão do plano inteiro pela UI (`DELETE` remove plano + todas as parcelas, em transação)
 - Bug que motivou: bot registrou parcelamento ignorando "já paguei 2 parcelas" e a tentativa de correção via texto ("altere isso") caiu no fluxo de edição comum, mudando só a descrição da última parcela
 
+### Fase 8 — Evolução da UI (inspiração Thor + Pierre)
+- Redesign completo do dashboard inspirado nos apps **Thor: Controle de gastos** e **Pierre - Finance**
+- **Hero section**: saldo do mês como número central animado (counter easeOutCubic), com receitas/gastos em pills coloridos e variação % vs mês anterior
+- **Privacy toggle**: botão de olho no header oculta todos os valores monetários com `filter: blur(10px)` via CSS (`data-privacy` + classe `.sensitive`), persistido em localStorage
+- **Transações agrupadas por data**: substituiu a tabela por cards agrupados ("Hoje", "Ontem", "5 de julho") com emoji da categoria, descrição e valor colorido — inspirado no layout do Pierre
+- **Progresso circular SVG** nos parcelamentos: anel com `pathLength=100` + `strokeDasharray` proporcional ao % pago, substituindo a barra de progresso linear
+- **Animated counter hook** (`useAnimatedValue`): transições suaves nos valores do hero ao trocar de mês (anima do valor antigo ao novo via requestAnimationFrame)
+- **Seções com stagger animation**: `slide-up` com delays progressivos (100ms–350ms) para efeito de revelação em cascata
+- **Glass-morphism**: cards com `bg-zinc-900/50 backdrop-blur-xl border border-white/[0.06]`, header sticky com `bg-zinc-950/80 backdrop-blur-xl`
+- **Ambient glow**: gradiente emerald sutil no topo (`bg-emerald-500/[0.03] blur-[120px]`) para profundidade
+- **Login redesenhado**: fundo com glow emerald, ícone PiggyBank em gradient card, input com ícone de cadeado, spinner no botão, animação slide-up
+- **Chat panel polido**: painel com backdrop-blur-2xl, bolhas refinadas (user: emerald, assistant: white/5 com borda), sugestões em cards com borda hover
+- **Paleta de cores validada (dataviz)**: gráfico de categorias usa paleta dark-mode do reference palette (`#3987e5`, `#199e70`, `#c98500`, `#008300`, `#9085e9`, `#e66767`, `#d55181`, `#d95926`) com `paddingAngle=2` para gap entre segmentos e label central no donut (total)
+- **Tipografia Geist**: body agora usa `var(--font-geist-sans)` via CSS; `lang="pt-BR"` no html
+- **Saudação temporal**: "Bom dia" / "Boa tarde" / "Boa noite" baseado na hora local
+- Referências de design: Thor (hero metric, animated counter, privacy toggle, jornada visual) + Pierre (cards com profundidade, transações por data, chat-first, cat personality, paleta refinada)
+
 ## Dívidas técnicas / pontos de atenção
 
 - Excluir "a última" de um parcelamento pelo BOT apaga só uma parcela; o plano inteiro só é excluível pela UI do dashboard.

@@ -1,23 +1,28 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import {
-  TrendingDown,
-  TrendingUp,
-  Wallet,
   ChevronLeft,
   ChevronRight,
-  Receipt,
   LogOut,
   PiggyBank,
   Pencil,
   Trash2,
   Check,
   X,
+  Eye,
+  EyeOff,
+  ArrowUpRight,
+  ArrowDownRight,
+  CreditCard,
+  Repeat,
+  Target,
 } from "lucide-react";
 import { CategoryChart } from "./category-chart";
 import { DailyChart } from "./daily-chart";
 import { ChatPanel } from "./chat-panel";
+
+/* ── Interfaces ── */
 
 interface Summary {
   month: number;
@@ -84,20 +89,78 @@ interface Commitments {
   monthlyCommitted: number;
 }
 
+/* ── Constants ── */
+
 const MONTHS = [
-  "Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho",
-  "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro",
+  "Janeiro",
+  "Fevereiro",
+  "Março",
+  "Abril",
+  "Maio",
+  "Junho",
+  "Julho",
+  "Agosto",
+  "Setembro",
+  "Outubro",
+  "Novembro",
+  "Dezembro",
 ];
+
+/* ── Hooks ── */
+
+function useAnimatedValue(target: number, duration = 700): number {
+  const [display, setDisplay] = useState(0);
+  const currentRef = useRef(0);
+  const frameRef = useRef(0);
+
+  useEffect(() => {
+    const start = currentRef.current;
+    const startTime = performance.now();
+    cancelAnimationFrame(frameRef.current);
+
+    function tick(now: number) {
+      const t = Math.min((now - startTime) / duration, 1);
+      const ease = 1 - Math.pow(1 - t, 3);
+      const val = start + (target - start) * ease;
+      currentRef.current = val;
+      setDisplay(val);
+      if (t < 1) frameRef.current = requestAnimationFrame(tick);
+    }
+
+    frameRef.current = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frameRef.current);
+  }, [target, duration]);
+
+  return display;
+}
+
+function usePrivacy(): [boolean, () => void] {
+  const [on, setOn] = useState(false);
+
+  useEffect(() => {
+    setOn(localStorage.getItem("finbot_privacy") === "1");
+  }, []);
+
+  function toggle() {
+    const next = !on;
+    setOn(next);
+    localStorage.setItem("finbot_privacy", next ? "1" : "0");
+  }
+
+  return [on, toggle];
+}
+
+/* ── Utilities ── */
 
 function formatCurrency(value: number): string {
   return value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 }
 
-function formatDate(iso: string): string {
-  return new Date(iso).toLocaleDateString("pt-BR", {
-    day: "2-digit",
-    month: "2-digit",
-  });
+function getGreeting(): string {
+  const h = new Date().getHours();
+  if (h >= 5 && h < 12) return "Bom dia";
+  if (h >= 12 && h < 18) return "Boa tarde";
+  return "Boa noite";
 }
 
 function percentChange(current: number, previous: number): string | null {
@@ -105,6 +168,30 @@ function percentChange(current: number, previous: number): string | null {
   const pct = Math.round(((current - previous) / previous) * 100);
   return pct > 0 ? `+${pct}%` : `${pct}%`;
 }
+
+function formatDateGroup(iso: string): string {
+  const date = new Date(iso);
+  const today = new Date();
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+
+  if (date.toDateString() === today.toDateString()) return "Hoje";
+  if (date.toDateString() === yesterday.toDateString()) return "Ontem";
+  return date.toLocaleDateString("pt-BR", { day: "numeric", month: "long" });
+}
+
+function groupByDate(txs: Transaction[]): [string, Transaction[]][] {
+  const map = new Map<string, { label: string; items: Transaction[] }>();
+  for (const tx of txs) {
+    const key = new Date(tx.occurredAt).toDateString();
+    if (!map.has(key))
+      map.set(key, { label: formatDateGroup(tx.occurredAt), items: [] });
+    map.get(key)!.items.push(tx);
+  }
+  return Array.from(map.values()).map(({ label, items }) => [label, items]);
+}
+
+/* ── Main Page ── */
 
 export default function DashboardPage() {
   const now = new Date();
@@ -116,6 +203,11 @@ export default function DashboardPage() {
   const [commitments, setCommitments] = useState<Commitments | null>(null);
   const [txPage, setTxPage] = useState(1);
   const [loading, setLoading] = useState(true);
+  const [privacy, togglePrivacy] = usePrivacy();
+
+  const animatedBalance = useAnimatedValue(summary?.balance || 0);
+  const animatedIncome = useAnimatedValue(summary?.totalIncome || 0);
+  const animatedExpenses = useAnimatedValue(summary?.totalExpenses || 0);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -185,190 +277,224 @@ export default function DashboardPage() {
   const incChange = summary
     ? percentChange(summary.totalIncome, summary.prevTotalIncome)
     : null;
-
   const isCurrentMonth =
     month === now.getMonth() + 1 && year === now.getFullYear();
+  const grouped = txData ? groupByDate(txData.transactions) : [];
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-white">
+    <div
+      className="min-h-screen bg-zinc-950 text-white"
+      data-privacy={privacy ? "on" : ""}
+    >
+      {/* Ambient glow */}
+      <div className="fixed inset-0 pointer-events-none" aria-hidden>
+        <div className="absolute -top-40 left-1/2 -translate-x-1/2 w-[600px] h-[600px] bg-emerald-500/[0.03] rounded-full blur-[120px]" />
+      </div>
+
       {/* Header */}
-      <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-zinc-950/80 backdrop-blur-md px-4 sm:px-6 py-3">
-        <div className="max-w-7xl mx-auto flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-emerald-600 flex items-center justify-center">
-              <PiggyBank size={18} />
+      <header className="sticky top-0 z-30 bg-zinc-950/80 backdrop-blur-xl border-b border-white/[0.06]">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-emerald-400 to-emerald-600 flex items-center justify-center shadow-lg shadow-emerald-500/25">
+              <PiggyBank size={16} className="text-white" />
             </div>
-            <h1 className="text-lg font-bold tracking-tight">FinBot</h1>
+            <span className="font-bold tracking-tight">FinBot</span>
           </div>
 
-          <div className="flex items-center gap-1 bg-zinc-900 border border-zinc-800 rounded-lg px-1 py-1">
+          <div className="flex items-center gap-1 bg-white/[0.04] border border-white/[0.06] rounded-xl px-1.5 py-1">
             <button
               onClick={prevMonth}
               aria-label="Mês anterior"
-              className="p-1.5 hover:bg-zinc-800 rounded-md transition-colors text-zinc-400 hover:text-white"
+              className="p-1.5 text-zinc-500 hover:text-white hover:bg-white/[0.06] rounded-lg transition-colors"
             >
-              <ChevronLeft size={16} />
+              <ChevronLeft size={15} />
             </button>
-            <span className="text-sm font-medium min-w-32.5 text-center select-none">
+            <span className="text-sm font-medium min-w-[130px] text-center select-none">
               {MONTHS[month - 1]} {year}
             </span>
             <button
               onClick={nextMonth}
               disabled={isCurrentMonth}
               aria-label="Próximo mês"
-              className="p-1.5 hover:bg-zinc-800 rounded-md transition-colors text-zinc-400 hover:text-white disabled:opacity-30 disabled:pointer-events-none"
+              className="p-1.5 text-zinc-500 hover:text-white hover:bg-white/[0.06] rounded-lg transition-colors disabled:opacity-30 disabled:pointer-events-none"
             >
-              <ChevronRight size={16} />
+              <ChevronRight size={15} />
             </button>
           </div>
 
-          <button
-            onClick={logout}
-            aria-label="Sair"
-            className="flex items-center gap-2 px-3 py-2 text-sm text-zinc-400 hover:text-white hover:bg-zinc-800 rounded-lg transition-colors"
-          >
-            <LogOut size={15} />
-            <span className="hidden sm:inline">Sair</span>
-          </button>
+          <div className="flex items-center gap-0.5">
+            <button
+              onClick={togglePrivacy}
+              aria-label={privacy ? "Mostrar valores" : "Ocultar valores"}
+              className="p-2 text-zinc-500 hover:text-white hover:bg-white/[0.06] rounded-lg transition-colors"
+            >
+              {privacy ? <EyeOff size={16} /> : <Eye size={16} />}
+            </button>
+            <button
+              onClick={logout}
+              aria-label="Sair"
+              className="p-2 text-zinc-500 hover:text-white hover:bg-white/[0.06] rounded-lg transition-colors"
+            >
+              <LogOut size={16} />
+            </button>
+          </div>
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-5">
-        {/* Summary Cards */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      <main className="relative max-w-6xl mx-auto px-4 sm:px-6 pb-8">
+        {/* Hero: Balance */}
+        <section
+          className="text-center pt-8 pb-2"
+          style={{ animation: "fade-in 0.6s ease-out" }}
+        >
           {loading && !summary ? (
-            <>
-              <CardSkeleton /><CardSkeleton /><CardSkeleton /><CardSkeleton />
-            </>
+            <HeroSkeleton />
           ) : (
             <>
-              <Card
-                title="Receitas"
-                value={formatCurrency(summary?.totalIncome || 0)}
-                change={incChange}
-                changePositive={
-                  summary
-                    ? summary.totalIncome >= summary.prevTotalIncome
-                    : true
-                }
-                icon={<TrendingUp size={18} className="text-emerald-400" />}
-              />
-              <Card
-                title="Gastos"
-                value={formatCurrency(summary?.totalExpenses || 0)}
-                change={expChange}
-                changePositive={
-                  summary
-                    ? summary.totalExpenses <= summary.prevTotalExpenses
-                    : true
-                }
-                icon={<TrendingDown size={18} className="text-red-400" />}
-              />
-              <Card
-                title="Saldo"
-                value={formatCurrency(summary?.balance || 0)}
-                valueClass={
-                  (summary?.balance || 0) >= 0
-                    ? "text-emerald-400"
-                    : "text-red-400"
-                }
-                icon={<Wallet size={18} className="text-blue-400" />}
-              />
-              <Card
-                title="Transações"
-                value={String(summary?.transactionCount || 0)}
-                icon={<Receipt size={18} className="text-amber-400" />}
-              />
-            </>
-          )}
-        </div>
+              <p className="text-zinc-500 text-sm mb-4">{getGreeting()}</p>
+              <p
+                className={`text-4xl sm:text-5xl font-bold tabular-nums tracking-tight sensitive ${
+                  (summary?.balance || 0) >= 0 ? "text-white" : "text-red-400"
+                }`}
+              >
+                {formatCurrency(animatedBalance)}
+              </p>
+              <p className="text-zinc-600 text-[11px] mt-2 uppercase tracking-[0.2em] font-medium">
+                Saldo de {MONTHS[month - 1]}
+              </p>
 
-        {/* Daily cash flow */}
-        <section className="bg-zinc-900 border border-zinc-800 rounded-xl p-5">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-sm font-medium text-zinc-300">
-              Fluxo diário
-            </h2>
-            <div className="flex items-center gap-4 text-xs text-zinc-500">
-              <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500" />
-                Receitas
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-sm bg-red-500" />
-                Gastos
-              </span>
-            </div>
-          </div>
-          {loading && !summary ? (
-            <div className="h-64 animate-pulse bg-zinc-800/50 rounded-lg" />
-          ) : summary && summary.daily.some((d) => d.expense > 0 || d.income > 0) ? (
-            <DailyChart data={summary.daily} />
-          ) : (
-            <EmptyState message="Sem movimentações neste período." />
+              <div className="flex items-center justify-center gap-6 sm:gap-10 mt-6">
+                <div className="text-center">
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/10">
+                    <ArrowUpRight size={14} className="text-emerald-400" />
+                    <span className="text-sm font-semibold tabular-nums text-emerald-400 sensitive">
+                      {formatCurrency(animatedIncome)}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-zinc-600 mt-1.5">
+                    Receitas
+                    {incChange && (
+                      <span
+                        className={
+                          summary &&
+                          summary.totalIncome >= summary.prevTotalIncome
+                            ? " text-emerald-600"
+                            : " text-red-600"
+                        }
+                      >
+                        {" "}
+                        {incChange}
+                      </span>
+                    )}
+                  </p>
+                </div>
+
+                <div className="w-px h-10 bg-zinc-800/60" />
+
+                <div className="text-center">
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-red-500/10 border border-red-500/10">
+                    <ArrowDownRight size={14} className="text-red-400" />
+                    <span className="text-sm font-semibold tabular-nums text-red-400 sensitive">
+                      {formatCurrency(animatedExpenses)}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-zinc-600 mt-1.5">
+                    Gastos
+                    {expChange && (
+                      <span
+                        className={
+                          summary &&
+                          summary.totalExpenses <= summary.prevTotalExpenses
+                            ? " text-emerald-600"
+                            : " text-red-600"
+                        }
+                      >
+                        {" "}
+                        {expChange}
+                      </span>
+                    )}
+                  </p>
+                </div>
+              </div>
+            </>
           )}
         </section>
 
-        {/* Category chart + Budgets */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          <section className="bg-zinc-900 border border-zinc-800 rounded-xl p-5">
-            <h2 className="text-sm font-medium text-zinc-300 mb-4">
-              Gastos por categoria
-            </h2>
-            {loading && !summary ? (
-              <div className="h-48 animate-pulse bg-zinc-800/50 rounded-lg" />
-            ) : summary && summary.categoryBreakdown.length > 0 ? (
-              <CategoryChart data={summary.categoryBreakdown} />
-            ) : (
-              <EmptyState message="Sem gastos neste período." />
-            )}
-          </section>
+        {/* Charts */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mt-6">
+          <Section title="Fluxo diário" delay={100}>
+            <div className="flex items-center gap-4 text-xs text-zinc-600 mb-4">
+              <span className="flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-emerald-500" />{" "}
+                Receitas
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-red-500" /> Gastos
+              </span>
+            </div>
+            <div className="sensitive">
+              {loading && !summary ? (
+                <div className="h-56 rounded-xl bg-white/[0.02] animate-pulse" />
+              ) : summary &&
+                summary.daily.some(
+                  (d) => d.expense > 0 || d.income > 0
+                ) ? (
+                <DailyChart data={summary.daily} />
+              ) : (
+                <EmptyState text="Sem movimentações neste período" />
+              )}
+            </div>
+          </Section>
 
-          <section className="bg-zinc-900 border border-zinc-800 rounded-xl p-5">
-            <h2 className="text-sm font-medium text-zinc-300 mb-4">
-              Orçamentos do mês
-            </h2>
-            {budgets.length > 0 ? (
+          <Section title="Gastos por categoria" delay={150}>
+            <div className="sensitive">
+              {loading && !summary ? (
+                <div className="h-56 rounded-xl bg-white/[0.02] animate-pulse" />
+              ) : summary && summary.categoryBreakdown.length > 0 ? (
+                <CategoryChart data={summary.categoryBreakdown} />
+              ) : (
+                <EmptyState text="Sem gastos neste período" />
+              )}
+            </div>
+          </Section>
+        </div>
+
+        {/* Budgets */}
+        {budgets.length > 0 && (
+          <div className="mt-4">
+            <Section
+              title="Orçamentos"
+              icon={<Target size={15} />}
+              delay={200}
+            >
               <div className="space-y-4">
                 {budgets.map((b) => (
                   <BudgetRow key={b.id} budget={b} />
                 ))}
               </div>
-            ) : (
-              <EmptyState
-                message="Nenhum orçamento definido."
-                hint='Defina pelo Telegram: "orçamento alimentação 800"'
-              />
-            )}
-          </section>
-        </div>
+            </Section>
+          </div>
+        )}
 
         {/* Installments + Recurrings */}
         {commitments &&
           (commitments.installments.length > 0 ||
             commitments.recurrings.length > 0) && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-              <section className="bg-zinc-900 border border-zinc-800 rounded-xl p-5">
-                <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-sm font-medium text-zinc-300">
-                    Parcelamentos ativos
-                  </h2>
-                  {commitments.installments.length > 0 && (
-                    <span className="text-xs text-zinc-500">
-                      {formatCurrency(
-                        commitments.installments.reduce(
-                          (s, i) => s + i.remaining,
-                          0
-                        )
-                      )}{" "}
-                      restante
-                    </span>
-                  )}
-                </div>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mt-4">
+              <Section
+                title="Parcelamentos"
+                icon={<CreditCard size={15} />}
+                badge={
+                  commitments.installments.length > 0
+                    ? `${formatCurrency(commitments.installments.reduce((s, i) => s + i.remaining, 0))} restante`
+                    : undefined
+                }
+                delay={250}
+              >
                 {commitments.installments.length > 0 ? (
-                  <div className="space-y-4">
+                  <div className="space-y-3">
                     {commitments.installments.map((inst) => (
-                      <InstallmentRow
+                      <InstallmentCard
                         key={inst.id}
                         plan={inst}
                         onChanged={fetchData}
@@ -377,160 +503,101 @@ export default function DashboardPage() {
                   </div>
                 ) : (
                   <EmptyState
-                    message="Nenhum parcelamento ativo."
-                    hint='Registre pelo Telegram: "celular em 10x de 250"'
+                    text="Nenhum parcelamento ativo"
+                    hint='Registre: "celular em 10x de 250"'
                   />
                 )}
-              </section>
+              </Section>
 
-              <section className="bg-zinc-900 border border-zinc-800 rounded-xl p-5">
-                <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-sm font-medium text-zinc-300">
-                    Recorrências mensais
-                  </h2>
-                  <span className="text-xs text-zinc-500">
-                    {formatCurrency(commitments.monthlyCommitted)}/mês
-                    comprometido
-                  </span>
-                </div>
+              <Section
+                title="Recorrências"
+                icon={<Repeat size={15} />}
+                badge={`${formatCurrency(commitments.monthlyCommitted)}/mês`}
+                delay={300}
+              >
                 {commitments.recurrings.length > 0 ? (
-                  <div className="space-y-2.5">
+                  <div className="space-y-0.5">
                     {commitments.recurrings.map((rec) => (
-                      <div
-                        key={rec.id}
-                        className="flex items-center justify-between text-sm py-1.5"
-                      >
-                        <span className="flex items-center gap-2">
-                          <span className="text-zinc-600 text-xs tabular-nums w-12">
-                            dia {rec.dayOfMonth}
-                          </span>
-                          {rec.category?.emoji || ""}{" "}
-                          {rec.description ||
-                            rec.category?.name ||
-                            "Sem descrição"}
-                        </span>
-                        <span
-                          className={`font-medium tabular-nums ${
-                            rec.type === "EXPENSE"
-                              ? "text-red-400"
-                              : "text-emerald-400"
-                          }`}
-                        >
-                          {rec.type === "EXPENSE" ? "−" : "+"}
-                          {formatCurrency(rec.amount)}
-                        </span>
-                      </div>
+                      <RecurringRow key={rec.id} rec={rec} />
                     ))}
                   </div>
                 ) : (
                   <EmptyState
-                    message="Nenhuma recorrência ativa."
-                    hint='Crie pelo Telegram: "aluguel 1200 todo dia 5"'
+                    text="Nenhuma recorrência ativa"
+                    hint='Crie: "aluguel 1200 todo dia 5"'
                   />
                 )}
-              </section>
+              </Section>
             </div>
           )}
 
         {/* Transactions */}
-        <section className="bg-zinc-900 border border-zinc-800 rounded-xl p-5">
-          <h2 className="text-sm font-medium text-zinc-300 mb-4">
-            Transações
-          </h2>
-          {loading && !txData ? (
-            <div className="space-y-2">
-              {[...Array(5)].map((_, i) => (
-                <div
-                  key={i}
-                  className="h-10 animate-pulse bg-zinc-800/50 rounded-lg"
-                />
-              ))}
-            </div>
-          ) : txData && txData.transactions.length > 0 ? (
-            <>
-              <div className="overflow-x-auto -mx-5 px-5">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="text-zinc-500 border-b border-zinc-800 text-xs uppercase tracking-wider">
-                      <th className="text-left pb-2.5 font-medium">Data</th>
-                      <th className="text-left pb-2.5 font-medium">Categoria</th>
-                      <th className="text-left pb-2.5 font-medium hidden sm:table-cell">
-                        Descrição
-                      </th>
-                      <th className="text-left pb-2.5 font-medium hidden md:table-cell">
-                        Pagamento
-                      </th>
-                      <th className="text-right pb-2.5 font-medium">Valor</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-zinc-800/50">
-                    {txData.transactions.map((tx) => (
-                      <tr
-                        key={tx.id}
-                        className="hover:bg-zinc-800/30 transition-colors"
-                      >
-                        <td className="py-3 text-zinc-400 whitespace-nowrap">
-                          {formatDate(tx.occurredAt)}
-                        </td>
-                        <td className="py-3 whitespace-nowrap">
-                          {tx.category?.emoji || ""}{" "}
-                          {tx.category?.name || "Sem categoria"}
-                        </td>
-                        <td className="py-3 text-zinc-400 hidden sm:table-cell max-w-60 truncate">
-                          {tx.description || "—"}
-                        </td>
-                        <td className="py-3 text-zinc-500 capitalize hidden md:table-cell">
-                          {tx.paymentMethod || "—"}
-                        </td>
-                        <td
-                          className={`py-3 text-right font-medium whitespace-nowrap tabular-nums ${
-                            tx.type === "EXPENSE"
-                              ? "text-red-400"
-                              : "text-emerald-400"
-                          }`}
-                        >
-                          {tx.type === "EXPENSE" ? "−" : "+"}
-                          {formatCurrency(tx.amount)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+        <div className="mt-4">
+          <Section
+            title="Transações"
+            badge={txData ? `${txData.total}` : undefined}
+            delay={350}
+          >
+            {loading && !txData ? (
+              <div className="space-y-3">
+                {[...Array(5)].map((_, i) => (
+                  <div
+                    key={i}
+                    className="h-14 rounded-xl bg-white/[0.02] animate-pulse"
+                  />
+                ))}
               </div>
-
-              {txData.totalPages > 1 && (
-                <div className="flex items-center justify-between mt-4 pt-4 border-t border-zinc-800">
-                  <span className="text-xs text-zinc-500">
-                    {txData.total} transações
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => setTxPage(Math.max(1, txPage - 1))}
-                      disabled={txPage <= 1}
-                      className="px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-30 rounded-lg transition-colors"
-                    >
-                      Anterior
-                    </button>
-                    <span className="text-xs text-zinc-500 tabular-nums">
-                      {txPage}/{txData.totalPages}
-                    </span>
-                    <button
-                      onClick={() =>
-                        setTxPage(Math.min(txData.totalPages, txPage + 1))
-                      }
-                      disabled={txPage >= txData.totalPages}
-                      className="px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-30 rounded-lg transition-colors"
-                    >
-                      Próxima
-                    </button>
+            ) : txData && txData.transactions.length > 0 ? (
+              <>
+                {grouped.map(([label, txs], gi) => (
+                  <div key={`${label}-${gi}`}>
+                    <p className="text-[11px] font-medium text-zinc-600 uppercase tracking-widest mt-5 first:mt-0 mb-1 px-1">
+                      {label}
+                    </p>
+                    <div className="divide-y divide-white/[0.04]">
+                      {txs.map((tx) => (
+                        <TransactionItem key={tx.id} tx={tx} />
+                      ))}
+                    </div>
                   </div>
-                </div>
-              )}
-            </>
-          ) : (
-            <EmptyState message="Nenhuma transação neste período." />
-          )}
-        </section>
+                ))}
+
+                {txData.totalPages > 1 && (
+                  <div className="flex items-center justify-between mt-5 pt-4 border-t border-white/[0.06]">
+                    <span className="text-xs text-zinc-600 tabular-nums">
+                      {txData.total} transações
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => setTxPage(Math.max(1, txPage - 1))}
+                        disabled={txPage <= 1}
+                        className="px-3 py-1.5 text-xs bg-white/[0.04] hover:bg-white/[0.08] disabled:opacity-30 rounded-lg transition-colors border border-white/[0.06]"
+                      >
+                        Anterior
+                      </button>
+                      <span className="text-xs text-zinc-600 tabular-nums">
+                        {txPage}/{txData.totalPages}
+                      </span>
+                      <button
+                        onClick={() =>
+                          setTxPage(
+                            Math.min(txData.totalPages, txPage + 1)
+                          )
+                        }
+                        disabled={txPage >= txData.totalPages}
+                        className="px-3 py-1.5 text-xs bg-white/[0.04] hover:bg-white/[0.08] disabled:opacity-30 rounded-lg transition-colors border border-white/[0.06]"
+                      >
+                        Próxima
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : (
+              <EmptyState text="Nenhuma transação neste período" />
+            )}
+          </Section>
+        </div>
       </main>
 
       <ChatPanel />
@@ -538,209 +605,112 @@ export default function DashboardPage() {
   );
 }
 
-function Card({
+/* ── Sub-components ── */
+
+function Section({
   title,
-  value,
-  change,
-  changePositive,
   icon,
-  valueClass = "",
+  badge,
+  delay = 0,
+  children,
 }: {
   title: string;
-  value: string;
-  change?: string | null;
-  changePositive?: boolean;
-  icon: React.ReactNode;
-  valueClass?: string;
+  icon?: React.ReactNode;
+  badge?: string;
+  delay?: number;
+  children: React.ReactNode;
 }) {
   return (
-    <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 sm:p-5">
-      <div className="flex items-center justify-between mb-2">
-        <span className="text-[11px] font-medium text-zinc-500 uppercase tracking-wider">
+    <section
+      className="bg-zinc-900/50 border border-white/[0.06] rounded-2xl p-5"
+      style={{ animation: `slide-up 0.5s ease-out ${delay}ms both` }}
+    >
+      <div className="flex items-center justify-between mb-4">
+        <h2 className="flex items-center gap-2 text-sm font-medium text-zinc-300">
+          {icon && <span className="text-zinc-600">{icon}</span>}
           {title}
-        </span>
-        {icon}
-      </div>
-      <p
-        className={`text-lg sm:text-2xl font-bold tabular-nums truncate ${valueClass}`}
-      >
-        {value}
-      </p>
-      {change && (
-        <p
-          className={`text-xs mt-1 ${
-            changePositive ? "text-emerald-400" : "text-red-400"
-          }`}
-        >
-          {change} vs mês anterior
-        </p>
-      )}
-    </div>
-  );
-}
-
-function CardSkeleton() {
-  return (
-    <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 sm:p-5">
-      <div className="h-3 w-16 animate-pulse bg-zinc-800 rounded mb-3" />
-      <div className="h-7 w-28 animate-pulse bg-zinc-800 rounded" />
-    </div>
-  );
-}
-
-function EmptyState({ message, hint }: { message: string; hint?: string }) {
-  return (
-    <div className="py-8 text-center">
-      <p className="text-zinc-500 text-sm">{message}</p>
-      {hint && <p className="text-zinc-700 text-xs mt-1">{hint}</p>}
-    </div>
-  );
-}
-
-function InstallmentRow({
-  plan,
-  onChanged,
-}: {
-  plan: InstallmentPlan;
-  onChanged: () => void;
-}) {
-  const [editing, setEditing] = useState(false);
-  const [description, setDescription] = useState(plan.description);
-  const [paidCount, setPaidCount] = useState(plan.paidCount);
-  const [saving, setSaving] = useState(false);
-
-  const pct = Math.round((plan.paidCount / plan.count) * 100);
-  const lastDate = plan.lastDate
-    ? new Date(plan.lastDate).toLocaleDateString("pt-BR", {
-        month: "2-digit",
-        year: "numeric",
-      })
-    : null;
-
-  async function save() {
-    setSaving(true);
-    try {
-      const body: { description?: string; paidCount?: number } = {};
-      if (description.trim() && description.trim() !== plan.description) {
-        body.description = description.trim();
-      }
-      if (paidCount !== plan.paidCount) {
-        body.paidCount = paidCount;
-      }
-      if (Object.keys(body).length > 0) {
-        await fetch(`/api/dashboard/installments/${plan.id}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        onChanged();
-      }
-      setEditing(false);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function remove() {
-    if (
-      !window.confirm(
-        `Excluir o parcelamento "${plan.description}" e todas as suas ${plan.count} parcelas?`
-      )
-    ) {
-      return;
-    }
-    await fetch(`/api/dashboard/installments/${plan.id}`, {
-      method: "DELETE",
-    });
-    onChanged();
-  }
-
-  if (editing) {
-    return (
-      <div className="bg-zinc-800/40 border border-zinc-700/50 rounded-lg p-3 space-y-3">
-        <div>
-          <label className="block text-[11px] text-zinc-500 mb-1">
-            Descrição
-          </label>
-          <input
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            className="w-full px-2.5 py-1.5 text-sm bg-zinc-900 border border-zinc-700 rounded-md text-white focus:outline-none focus:border-emerald-500"
-          />
-        </div>
-        <div>
-          <label className="block text-[11px] text-zinc-500 mb-1">
-            Parcelas já pagas ({paidCount} de {plan.count})
-          </label>
-          <input
-            type="range"
-            min={0}
-            max={plan.count}
-            value={paidCount}
-            onChange={(e) => setPaidCount(Number(e.target.value))}
-            className="w-full accent-emerald-500"
-          />
-        </div>
-        <div className="flex justify-end gap-2">
-          <button
-            onClick={() => {
-              setEditing(false);
-              setDescription(plan.description);
-              setPaidCount(plan.paidCount);
-            }}
-            className="flex items-center gap-1 px-2.5 py-1.5 text-xs text-zinc-400 hover:text-white hover:bg-zinc-700 rounded-md transition-colors"
-          >
-            <X size={13} /> Cancelar
-          </button>
-          <button
-            onClick={save}
-            disabled={saving}
-            className="flex items-center gap-1 px-2.5 py-1.5 text-xs bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-md transition-colors"
-          >
-            <Check size={13} /> {saving ? "Salvando..." : "Salvar"}
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="group">
-      <div className="flex items-center justify-between mb-1.5">
-        <span className="text-sm truncate">
-          {plan.category?.emoji || "💳"} {plan.description}
-        </span>
-        <span className="flex items-center gap-1 whitespace-nowrap ml-2">
-          <span className="text-xs text-zinc-400 tabular-nums">
-            {plan.paidCount}/{plan.count} ×{" "}
-            {formatCurrency(plan.amountPerInstallment)}
+        </h2>
+        {badge && (
+          <span className="text-[11px] text-zinc-600 tabular-nums sensitive">
+            {badge}
           </span>
-          <button
-            onClick={() => setEditing(true)}
-            aria-label="Editar parcelamento"
-            className="p-1 text-zinc-600 hover:text-zinc-300 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
-          >
-            <Pencil size={13} />
-          </button>
-          <button
-            onClick={remove}
-            aria-label="Excluir parcelamento"
-            className="p-1 text-zinc-600 hover:text-red-400 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
-          >
-            <Trash2 size={13} />
-          </button>
-        </span>
+        )}
       </div>
-      <div className="w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
-        <div
-          className="h-full rounded-full bg-blue-500 transition-all duration-500"
-          style={{ width: `${pct}%` }}
-        />
+      {children}
+    </section>
+  );
+}
+
+function HeroSkeleton() {
+  return (
+    <div className="space-y-4 py-2">
+      <div className="h-3 w-20 mx-auto rounded bg-zinc-800/60 animate-pulse" />
+      <div className="h-12 w-56 mx-auto rounded-lg bg-zinc-800/60 animate-pulse" />
+      <div className="h-3 w-28 mx-auto rounded bg-zinc-800/60 animate-pulse" />
+      <div className="flex justify-center gap-8 mt-4">
+        <div className="h-9 w-32 rounded-full bg-zinc-800/60 animate-pulse" />
+        <div className="h-9 w-32 rounded-full bg-zinc-800/60 animate-pulse" />
       </div>
-      <div className="flex justify-between mt-1 text-[11px] text-zinc-600">
-        <span>Total: {formatCurrency(plan.totalAmount)}</span>
-        {lastDate && <span>Termina em {lastDate}</span>}
+    </div>
+  );
+}
+
+function EmptyState({ text, hint }: { text: string; hint?: string }) {
+  return (
+    <div className="py-10 text-center">
+      <p className="text-zinc-600 text-sm">{text}</p>
+      {hint && <p className="text-zinc-700/60 text-xs mt-1.5">{hint}</p>}
+    </div>
+  );
+}
+
+function TransactionItem({ tx }: { tx: Transaction }) {
+  return (
+    <div className="flex items-center gap-3 py-3 px-1 hover:bg-white/[0.02] rounded-xl transition-colors -mx-1">
+      <div className="w-10 h-10 rounded-xl bg-white/[0.04] border border-white/[0.04] flex items-center justify-center text-base shrink-0">
+        {tx.category?.emoji || "💰"}
       </div>
+      <div className="flex-1 min-w-0">
+        <p className="text-sm font-medium text-zinc-200 truncate">
+          {tx.description || tx.category?.name || "Sem descrição"}
+        </p>
+        <p className="text-xs text-zinc-600 truncate">
+          {tx.category?.name}
+          {tx.paymentMethod ? ` · ${tx.paymentMethod}` : ""}
+        </p>
+      </div>
+      <span
+        className={`text-sm font-semibold tabular-nums sensitive ${
+          tx.type === "EXPENSE" ? "text-red-400" : "text-emerald-400"
+        }`}
+      >
+        {tx.type === "EXPENSE" ? "−" : "+"}
+        {formatCurrency(tx.amount)}
+      </span>
+    </div>
+  );
+}
+
+function RecurringRow({ rec }: { rec: Recurring }) {
+  return (
+    <div className="flex items-center gap-3 py-2.5 px-1 hover:bg-white/[0.02] rounded-xl transition-colors -mx-1">
+      <div className="w-9 h-9 rounded-xl bg-white/[0.04] border border-white/[0.04] flex items-center justify-center text-sm shrink-0">
+        {rec.category?.emoji || "📅"}
+      </div>
+      <div className="flex-1 min-w-0">
+        <p className="text-sm font-medium text-zinc-200 truncate">
+          {rec.description || rec.category?.name || "Sem descrição"}
+        </p>
+        <p className="text-xs text-zinc-600">dia {rec.dayOfMonth}</p>
+      </div>
+      <span
+        className={`text-sm font-semibold tabular-nums sensitive ${
+          rec.type === "EXPENSE" ? "text-red-400" : "text-emerald-400"
+        }`}
+      >
+        {rec.type === "EXPENSE" ? "−" : "+"}
+        {formatCurrency(rec.amount)}
+      </span>
     </div>
   );
 }
@@ -761,19 +731,191 @@ function BudgetRow({ budget }: { budget: Budget }) {
   return (
     <div>
       <div className="flex items-center justify-between mb-1.5">
-        <span className="text-sm">
+        <span className="text-sm font-medium text-zinc-300">
           {budget.category?.emoji || ""} {budget.category?.name || "Geral"}
         </span>
-        <span className={`text-xs tabular-nums ${textColor}`}>
+        <span className={`text-xs tabular-nums sensitive ${textColor}`}>
           {formatCurrency(budget.spent)} / {formatCurrency(budget.limit)} (
           {budget.percentage}%)
         </span>
       </div>
-      <div className="w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
+      <div className="w-full h-2 bg-white/[0.04] rounded-full overflow-hidden">
         <div
-          className={`h-full rounded-full transition-all duration-500 ${barColor}`}
+          className={`h-full rounded-full transition-all duration-700 ease-out ${barColor}`}
           style={{ width: `${pct}%` }}
         />
+      </div>
+    </div>
+  );
+}
+
+function InstallmentCard({
+  plan,
+  onChanged,
+}: {
+  plan: InstallmentPlan;
+  onChanged: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [description, setDescription] = useState(plan.description);
+  const [paidCount, setPaidCount] = useState(plan.paidCount);
+  const [saving, setSaving] = useState(false);
+
+  const pct = Math.round((plan.paidCount / plan.count) * 100);
+  const lastDate = plan.lastDate
+    ? new Date(plan.lastDate).toLocaleDateString("pt-BR", {
+        month: "short",
+        year: "numeric",
+      })
+    : null;
+
+  async function save() {
+    setSaving(true);
+    try {
+      const body: { description?: string; paidCount?: number } = {};
+      if (description.trim() && description.trim() !== plan.description)
+        body.description = description.trim();
+      if (paidCount !== plan.paidCount) body.paidCount = paidCount;
+      if (Object.keys(body).length > 0) {
+        await fetch(`/api/dashboard/installments/${plan.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        onChanged();
+      }
+      setEditing(false);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function remove() {
+    if (
+      !window.confirm(
+        `Excluir "${plan.description}" e todas as ${plan.count} parcelas?`
+      )
+    )
+      return;
+    await fetch(`/api/dashboard/installments/${plan.id}`, {
+      method: "DELETE",
+    });
+    onChanged();
+  }
+
+  if (editing) {
+    return (
+      <div
+        className="bg-white/[0.03] border border-white/[0.08] rounded-xl p-4 space-y-3"
+        style={{ animation: "scale-in 0.2s ease-out" }}
+      >
+        <div>
+          <label className="block text-[11px] text-zinc-500 mb-1.5">
+            Descrição
+          </label>
+          <input
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            className="w-full px-3 py-2 text-sm bg-zinc-900 border border-white/[0.08] rounded-lg text-white focus:outline-none focus:border-emerald-500/50 focus:ring-1 focus:ring-emerald-500/20 transition-all"
+          />
+        </div>
+        <div>
+          <label className="block text-[11px] text-zinc-500 mb-1.5">
+            Parcelas pagas: {paidCount} de {plan.count}
+          </label>
+          <input
+            type="range"
+            min={0}
+            max={plan.count}
+            value={paidCount}
+            onChange={(e) => setPaidCount(Number(e.target.value))}
+            className="w-full accent-emerald-500"
+          />
+        </div>
+        <div className="flex justify-end gap-2 pt-1">
+          <button
+            onClick={() => {
+              setEditing(false);
+              setDescription(plan.description);
+              setPaidCount(plan.paidCount);
+            }}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-zinc-400 hover:text-white hover:bg-white/[0.06] rounded-lg transition-colors"
+          >
+            <X size={13} /> Cancelar
+          </button>
+          <button
+            onClick={save}
+            disabled={saving}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-lg transition-colors"
+          >
+            <Check size={13} /> {saving ? "Salvando..." : "Salvar"}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="group flex items-start gap-3 py-2">
+      {/* Circular progress */}
+      <div className="relative w-11 h-11 shrink-0">
+        <svg className="w-11 h-11 -rotate-90" viewBox="0 0 36 36">
+          <circle
+            cx="18"
+            cy="18"
+            r="15.5"
+            fill="none"
+            strokeWidth="3"
+            className="stroke-white/[0.06]"
+          />
+          <circle
+            cx="18"
+            cy="18"
+            r="15.5"
+            fill="none"
+            strokeWidth="3"
+            className="stroke-emerald-500"
+            strokeDasharray={`${pct} ${100 - pct}`}
+            pathLength={100}
+            strokeLinecap="round"
+          />
+        </svg>
+        <span className="absolute inset-0 flex items-center justify-center text-[10px] font-bold text-zinc-400 tabular-nums">
+          {plan.paidCount}/{plan.count}
+        </span>
+      </div>
+
+      <div className="flex-1 min-w-0 pt-0.5">
+        <div className="flex items-center gap-2">
+          <p className="text-sm font-medium text-zinc-200 truncate">
+            {plan.category?.emoji || "💳"} {plan.description}
+          </p>
+          <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
+            <button
+              onClick={() => setEditing(true)}
+              className="p-1 text-zinc-600 hover:text-zinc-300 rounded transition-colors"
+              aria-label="Editar"
+            >
+              <Pencil size={12} />
+            </button>
+            <button
+              onClick={remove}
+              className="p-1 text-zinc-600 hover:text-red-400 rounded transition-colors"
+              aria-label="Excluir"
+            >
+              <Trash2 size={12} />
+            </button>
+          </div>
+        </div>
+        <div className="flex items-center gap-3 text-[11px] text-zinc-600 mt-0.5">
+          <span className="tabular-nums sensitive">
+            {formatCurrency(plan.amountPerInstallment)}/mês
+          </span>
+          <span className="tabular-nums sensitive">
+            Total: {formatCurrency(plan.totalAmount)}
+          </span>
+          {lastDate && <span>até {lastDate}</span>}
+        </div>
       </div>
     </div>
   );
