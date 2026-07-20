@@ -112,12 +112,29 @@ Assistente financeiro pessoal: bot de Telegram com NLP (Claude) + dashboard web 
 - **Saudação temporal**: "Bom dia" / "Boa tarde" / "Boa noite" baseado na hora local
 - Referências de design: Thor (hero metric, animated counter, privacy toggle, jornada visual) + Pierre (cards com profundidade, transações por data, chat-first, cat personality, paleta refinada)
 
+### Fase 9 — Import de fatura de cartão via bot
+- Usuário encaminha a fatura exportada do app do banco (PDF, CSV ou foto) direto no chat do Telegram
+- Claude parseia o arquivo (`lib/ai/parse-statement.ts`): PDF vai como content block `document` base64 (sem beta header), CSV como texto, foto como block `image` — mesmo padrão de tool use forçado + Zod do `parse.ts`
+- Cada linha é classificada em `purchase` / `payment` / `fee` / `refund`: pagamentos de fatura são descartados (evita dupla contagem), estornos viram INCOME, parcelas ("3/10") são importadas como transação simples do mês preservando a fração na descrição
+- **Dedupe em duas camadas**: (1) contra lançamentos manuais existentes — mesmo valor exato + data ±3 dias → linha ignorada e reportada no resumo; (2) re-import do mesmo arquivo — `telegramMessageId` sintético `fatura_{msgId}_{n}` + `createMany({skipDuplicates})`
+- Confirmação por botões inline: resumo (banco, nº de linhas, total, ignoradas) → "✅ Importar N" / "❌ Cancelar"
+- Estado pendente entre o resumo e a confirmação vive no banco (model `PendingImport` com payload JSON, TTL 1h com limpeza lazy) — `callback_data` do Telegram tem só 64 bytes e memória de módulo não sobrevive entre invocações serverless na Vercel
+- Decisão: integração automática com bancos via Open Finance foi descartada por custo (Pluggy R$2,5k/mês, Belvo R$6k/mês); Meu Pluggy (gratuito, pessoal) fica como possível fase 2
+- **Origem na UI**: colunas `source` (`"manual"` | `"fatura"`, default `"manual"`) e `cardName` em `Transaction`; itens importados ganham badge 💳 com o nome do cartão na lista de transações, e a seção ganha chips de filtro por origem (Todos | Manual | por cartão) — filtro server-side via query params `source`/`card`, lista de cartões do mês vem no próprio response (`cards`)
+
+### Fase 10 — Auth por usuário (multi-tenant)
+- Cada usuário define sua própria senha do dashboard via `/senha <senha>` no bot Telegram
+- `User.dashboardPasswordHash` (SHA-256) no banco; login continua com campo único de senha — o sistema identifica de quem é pelo hash
+- Cookie `finbot_session` agora carrega `userId:hash`; `verifySession()` retorna `userId | null` (antes era `boolean`)
+- **Todas** as APIs do dashboard filtram por `userId`: summary, transactions, budgets, commitments, installments (PATCH/DELETE com ownership check retorna 403), chat (tool functions recebem userId)
+- `DASHBOARD_PASSWORD` env var agora é opcional (não mais necessário)
+- Fluxo para novos usuários: `/start` → `/senha` → login no dashboard → dados isolados
+
 ## Dívidas técnicas / pontos de atenção
 
 - Excluir "a última" de um parcelamento pelo BOT apaga só uma parcela; o plano inteiro só é excluível pela UI do dashboard.
 - Edição de parcelamento via texto no Telegram não é suportada (só descrição/valor da última transação); usar a UI.
 - Histórico do chat IA não persiste (sessionStorage; fecha a aba, perde).
-- O dashboard agrega todos os usuários (mono-usuário na prática; multi-usuário exigiria auth por usuário).
 - Edição via texto sempre edita a **última** transação criada (`createdAt` mais recente), não necessariamente a que o usuário quer.
 - `vercel.json` cron roda 1x/dia (limite do plano hobby); recorrências com `dayOfMonth` até 28 para evitar meses curtos.
 

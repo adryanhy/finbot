@@ -1,8 +1,15 @@
-import { Telegraf, Markup } from "telegraf";
+import { Telegraf, Markup, Context } from "telegraf";
 import { prisma } from "../db/prisma";
 import { isAllowedUser } from "./auth";
+import { hashPassword } from "../auth";
 import { parseMessage } from "../ai/parse";
 import { handleIntent } from "../ai/router";
+import { StatementFile } from "../ai/parse-statement";
+import {
+  processStatementFile,
+  executeImport,
+  cancelImport,
+} from "./statement-import";
 
 const PAGE_SIZE = 5;
 
@@ -59,6 +66,31 @@ export function createBot(token: string) {
     );
   });
 
+  bot.command("senha", async (ctx) => {
+    const user = await getUser(String(ctx.from.id));
+    if (!user) return void (await ctx.reply("Use /start primeiro."));
+
+    const password = ctx.message.text.split(" ").slice(1).join(" ").trim();
+    if (!password || password.length < 6) {
+      return void (await ctx.reply(
+        "Use: /senha <sua_senha>\nMínimo 6 caracteres. Ex: /senha minha_senha_123"
+      ));
+    }
+
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { dashboardPasswordHash: hashPassword(password) },
+    });
+
+    try {
+      await ctx.deleteMessage();
+    } catch {}
+
+    await ctx.reply(
+      "🔐 Senha do dashboard definida! Agora você pode acessar o painel web com essa senha."
+    );
+  });
+
   bot.command("ajuda", async (ctx) => {
     await ctx.reply(
       `Como usar o FinBot:
@@ -92,6 +124,11 @@ Editar/Excluir:
 Orçamento:
   "orçamento alimentação 800"
 
+Fatura de cartão:
+  Envie o PDF ou CSV exportado do app do banco
+  (ou uma foto da fatura). Eu analiso, ignoro
+  duplicatas e você confirma a importação.
+
 Consultas:
   "quanto gastei esse mês?"
   "resumo da semana"
@@ -103,6 +140,7 @@ Comandos:
   /ultimas - Últimas transações
   /recorrentes - Recorrências ativas
   /orcamento - Progresso do orçamento
+  /senha - Definir senha do dashboard web
   /ajuda - Esta mensagem`
     );
   });
@@ -271,6 +309,78 @@ Comandos:
     }
   });
 
+  // --- Fatura de cartão (PDF/CSV/foto) ---
+  bot.on("document", async (ctx) => {
+    const user = await getUser(String(ctx.from.id));
+    if (!user) {
+      return void (await ctx.reply("Use /start primeiro para se cadastrar."));
+    }
+
+    const doc = ctx.message.document;
+    const mime = doc.mime_type || "";
+    const name = (doc.file_name || "").toLowerCase();
+    const isPdf = mime === "application/pdf" || name.endsWith(".pdf");
+    const isText =
+      mime === "text/csv" ||
+      mime === "text/plain" ||
+      name.endsWith(".csv") ||
+      name.endsWith(".txt");
+
+    if (!isPdf && !isText) {
+      return void (await ctx.reply(
+        "Formato não suportado. Envie a fatura em PDF ou CSV (ou uma foto)."
+      ));
+    }
+    if (doc.file_size && doc.file_size > 20 * 1024 * 1024) {
+      return void (await ctx.reply("Arquivo muito grande (máximo 20MB)."));
+    }
+
+    await handleStatementUpload(
+      ctx,
+      user.id,
+      String(ctx.message.message_id),
+      doc.file_id,
+      isPdf ? "pdf" : "text"
+    );
+  });
+
+  bot.on("photo", async (ctx) => {
+    const user = await getUser(String(ctx.from.id));
+    if (!user) {
+      return void (await ctx.reply("Use /start primeiro para se cadastrar."));
+    }
+
+    const photos = ctx.message.photo;
+    const largest = photos[photos.length - 1];
+
+    await handleStatementUpload(
+      ctx,
+      user.id,
+      String(ctx.message.message_id),
+      largest.file_id,
+      "image"
+    );
+  });
+
+  bot.action(/^fimport:(.+)$/, async (ctx) => {
+    await ctx.answerCbQuery();
+    try {
+      const text = await executeImport(ctx.match[1]);
+      await ctx.editMessageText(text);
+    } catch (err) {
+      console.error("fatura import error", err);
+      await ctx.editMessageText(
+        "❌ Erro ao importar a fatura. Envie o arquivo novamente."
+      );
+    }
+  });
+
+  bot.action(/^fcancel:(.+)$/, async (ctx) => {
+    await cancelImport(ctx.match[1]);
+    await ctx.answerCbQuery();
+    await ctx.editMessageText("Importação cancelada.");
+  });
+
   // --- Inline actions ---
   bot.action(/^delete:(.+)$/, async (ctx) => {
     const transactionId = ctx.match[1];
@@ -378,6 +488,64 @@ Comandos:
   });
 
   return bot;
+}
+
+async function handleStatementUpload(
+  ctx: Context,
+  userId: string,
+  msgId: string,
+  fileId: string,
+  kind: "pdf" | "text" | "image"
+) {
+  const waitMsg = await ctx.reply("🔎 Analisando a fatura...");
+  const chatId = ctx.chat!.id;
+
+  try {
+    const link = await ctx.telegram.getFileLink(fileId);
+    const res = await fetch(link.href);
+    if (!res.ok) throw new Error(`Download falhou: ${res.status}`);
+    const buf = Buffer.from(await res.arrayBuffer());
+
+    const file: StatementFile =
+      kind === "pdf"
+        ? { kind: "pdf", base64: buf.toString("base64") }
+        : kind === "image"
+          ? { kind: "image", base64: buf.toString("base64"), mediaType: "image/jpeg" }
+          : { kind: "text", text: buf.toString("utf-8") };
+
+    const summary = await processStatementFile(userId, msgId, file, new Date());
+
+    if (summary.pendingId) {
+      await ctx.telegram.editMessageText(
+        chatId,
+        waitMsg.message_id,
+        undefined,
+        summary.text,
+        Markup.inlineKeyboard([
+          Markup.button.callback(
+            `✅ Importar ${summary.importCount}`,
+            `fimport:${summary.pendingId}`
+          ),
+          Markup.button.callback("❌ Cancelar", `fcancel:${summary.pendingId}`),
+        ])
+      );
+    } else {
+      await ctx.telegram.editMessageText(
+        chatId,
+        waitMsg.message_id,
+        undefined,
+        summary.text
+      );
+    }
+  } catch (err) {
+    console.error("statement upload error", err);
+    await ctx.telegram.editMessageText(
+      chatId,
+      waitMsg.message_id,
+      undefined,
+      "❌ Não consegui processar a fatura. Tente exportar em PDF ou CSV pelo app do banco e reenviar."
+    );
+  }
 }
 
 async function sendPage(

@@ -3,7 +3,8 @@ import { verifySession } from "@/lib/auth";
 import { prisma } from "@/lib/db/prisma";
 
 export async function GET() {
-  if (!(await verifySession())) {
+  const userId = await verifySession();
+  if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -11,6 +12,7 @@ export async function GET() {
 
   const [installments, recurrings] = await Promise.all([
     prisma.installment.findMany({
+      where: { userId },
       include: {
         category: true,
         transactions: {
@@ -21,7 +23,7 @@ export async function GET() {
       orderBy: { createdAt: "desc" },
     }),
     prisma.recurringTransaction.findMany({
-      where: { active: true },
+      where: { userId, active: true },
       include: { category: true },
       orderBy: { dayOfMonth: "asc" },
     }),

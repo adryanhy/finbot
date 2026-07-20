@@ -7,14 +7,16 @@ datasource db {
 }
 
 model User {
-  id           String                 @id @default(cuid())
-  telegramId   String                 @unique
-  name         String?
-  createdAt    DateTime               @default(now())
-  transactions Transaction[]
-  budgets      Budget[]
-  recurrings   RecurringTransaction[]
-  installments Installment[]
+  id                    String                 @id @default(cuid())
+  telegramId            String                 @unique
+  name                  String?
+  dashboardPasswordHash String?
+  createdAt             DateTime               @default(now())
+  transactions          Transaction[]
+  budgets               Budget[]
+  recurrings            RecurringTransaction[]
+  installments          Installment[]
+  pendingImports        PendingImport[]
 }
 
 enum CategoryType {
@@ -50,6 +52,8 @@ model Transaction {
   paymentMethod     String?
   rawMessage        String
   telegramMessageId String          @unique
+  source            String          @default("manual")
+  cardName          String?
   occurredAt        DateTime
   createdAt         DateTime        @default(now())
   installmentId     String?
@@ -84,6 +88,14 @@ model RecurringTransaction {
   dayOfMonth  Int
   active      Boolean         @default(true)
   createdAt   DateTime        @default(now())
+}
+
+model PendingImport {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  payload   Json
+  createdAt DateTime @default(now())
 }
 
 model Installment {

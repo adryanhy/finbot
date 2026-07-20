@@ -6,7 +6,7 @@ const envSchema = z.object({
   TELEGRAM_WEBHOOK_SECRET: z.string().min(1),
   ANTHROPIC_API_KEY: z.string().min(1),
   ALLOWED_TELEGRAM_IDS: z.string().min(1),
-  DASHBOARD_PASSWORD: z.string().min(1),
+  DASHBOARD_PASSWORD: z.string().optional(),
   APP_URL: z.string().optional(),
 });
 

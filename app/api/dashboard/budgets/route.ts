@@ -3,7 +3,8 @@ import { verifySession } from "@/lib/auth";
 import { prisma } from "@/lib/db/prisma";
 
 export async function GET() {
-  if (!(await verifySession())) {
+  const userId = await verifySession();
+  if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -14,7 +15,7 @@ export async function GET() {
   const endOfMonth = new Date(year, month, 0, 23, 59, 59);
 
   const budgets = await prisma.budget.findMany({
-    where: { month, year },
+    where: { userId, month, year },
     include: { category: true },
   });
 
@@ -22,7 +23,7 @@ export async function GET() {
     budgets.map(async (b) => {
       const spent = await prisma.transaction.aggregate({
         where: {
-          userId: b.userId,
+          userId,
           categoryId: b.categoryId,
           type: "EXPENSE",
           occurredAt: { gte: startOfMonth, lte: endOfMonth },

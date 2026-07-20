@@ -3,7 +3,8 @@ import { verifySession } from "@/lib/auth";
 import { prisma } from "@/lib/db/prisma";
 
 export async function GET(req: NextRequest) {
-  if (!(await verifySession())) {
+  const userId = await verifySession();
+  if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -25,6 +26,7 @@ export async function GET(req: NextRequest) {
     await Promise.all([
       prisma.transaction.aggregate({
         where: {
+          userId,
           type: "EXPENSE",
           occurredAt: { gte: startOfMonth, lte: endOfMonth },
         },
@@ -33,6 +35,7 @@ export async function GET(req: NextRequest) {
       }),
       prisma.transaction.aggregate({
         where: {
+          userId,
           type: "INCOME",
           occurredAt: { gte: startOfMonth, lte: endOfMonth },
         },
@@ -41,6 +44,7 @@ export async function GET(req: NextRequest) {
       }),
       prisma.transaction.aggregate({
         where: {
+          userId,
           type: "EXPENSE",
           occurredAt: { gte: prevStart, lte: prevEnd },
         },
@@ -48,6 +52,7 @@ export async function GET(req: NextRequest) {
       }),
       prisma.transaction.aggregate({
         where: {
+          userId,
           type: "INCOME",
           occurredAt: { gte: prevStart, lte: prevEnd },
         },
@@ -56,6 +61,7 @@ export async function GET(req: NextRequest) {
       prisma.transaction.groupBy({
         by: ["categoryId"],
         where: {
+          userId,
           type: "EXPENSE",
           occurredAt: { gte: startOfMonth, lte: endOfMonth },
         },
@@ -65,6 +71,7 @@ export async function GET(req: NextRequest) {
       prisma.transaction.groupBy({
         by: ["occurredAt"],
         where: {
+          userId,
           occurredAt: { gte: startOfMonth, lte: endOfMonth },
         },
         _sum: { amount: true },
@@ -97,7 +104,7 @@ export async function GET(req: NextRequest) {
   }
 
   const allTransactions = await prisma.transaction.findMany({
-    where: { occurredAt: { gte: startOfMonth, lte: endOfMonth } },
+    where: { userId, occurredAt: { gte: startOfMonth, lte: endOfMonth } },
     select: { type: true, amount: true, occurredAt: true },
   });
 

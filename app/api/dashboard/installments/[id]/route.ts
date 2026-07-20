@@ -21,7 +21,8 @@ export async function PATCH(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  if (!(await verifySession())) {
+  const userId = await verifySession();
+  if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -41,6 +42,10 @@ export async function PATCH(
       { error: "Parcelamento não encontrado" },
       { status: 404 }
     );
+  }
+
+  if (installment.userId !== userId) {
+    return NextResponse.json({ error: "Acesso negado" }, { status: 403 });
   }
 
   const updates: Prisma.PrismaPromise<unknown>[] = [];
@@ -112,7 +117,8 @@ export async function DELETE(
   _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  if (!(await verifySession())) {
+  const userId = await verifySession();
+  if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -124,6 +130,10 @@ export async function DELETE(
       { error: "Parcelamento não encontrado" },
       { status: 404 }
     );
+  }
+
+  if (installment.userId !== userId) {
+    return NextResponse.json({ error: "Acesso negado" }, { status: 403 });
   }
 
   await prisma.$transaction([

@@ -44,6 +44,8 @@ interface Transaction {
   category: { name: string; emoji: string | null } | null;
   description: string | null;
   paymentMethod: string | null;
+  source: string;
+  cardName: string | null;
   occurredAt: string;
 }
 
@@ -52,6 +54,7 @@ interface TransactionsResponse {
   total: number;
   page: number;
   totalPages: number;
+  cards: string[];
 }
 
 interface Budget {
@@ -202,6 +205,7 @@ export default function DashboardPage() {
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [commitments, setCommitments] = useState<Commitments | null>(null);
   const [txPage, setTxPage] = useState(1);
+  const [sourceFilter, setSourceFilter] = useState("all"); // "all" | "manual" | "card:<nome>"
   const [loading, setLoading] = useState(true);
   const [privacy, togglePrivacy] = usePrivacy();
 
@@ -212,11 +216,21 @@ export default function DashboardPage() {
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
+      const txParams = new URLSearchParams({
+        month: String(month),
+        year: String(year),
+        page: String(txPage),
+      });
+      if (sourceFilter === "manual") {
+        txParams.set("source", "manual");
+      } else if (sourceFilter.startsWith("card:")) {
+        txParams.set("source", "fatura");
+        txParams.set("card", sourceFilter.slice(5));
+      }
+
       const [sumRes, txRes, budRes, comRes] = await Promise.all([
         fetch(`/api/dashboard/summary?month=${month}&year=${year}`),
-        fetch(
-          `/api/dashboard/transactions?month=${month}&year=${year}&page=${txPage}`
-        ),
+        fetch(`/api/dashboard/transactions?${txParams.toString()}`),
         fetch(`/api/dashboard/budgets`),
         fetch(`/api/dashboard/commitments`),
       ]);
@@ -240,7 +254,7 @@ export default function DashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [month, year, txPage]);
+  }, [month, year, txPage, sourceFilter]);
 
   useEffect(() => {
     fetchData();
@@ -254,6 +268,7 @@ export default function DashboardPage() {
       setMonth(month - 1);
     }
     setTxPage(1);
+    setSourceFilter("all");
   }
 
   function nextMonth() {
@@ -263,6 +278,12 @@ export default function DashboardPage() {
     } else {
       setMonth(month + 1);
     }
+    setTxPage(1);
+    setSourceFilter("all");
+  }
+
+  function changeSourceFilter(filter: string) {
+    setSourceFilter(filter);
     setTxPage(1);
   }
 
@@ -538,6 +559,28 @@ export default function DashboardPage() {
             badge={txData ? `${txData.total}` : undefined}
             delay={350}
           >
+            {txData && (txData.cards.length > 0 || sourceFilter !== "all") && (
+              <div className="flex flex-wrap items-center gap-1.5 mb-4">
+                <FilterChip
+                  label="Todos"
+                  active={sourceFilter === "all"}
+                  onClick={() => changeSourceFilter("all")}
+                />
+                <FilterChip
+                  label="Manual"
+                  active={sourceFilter === "manual"}
+                  onClick={() => changeSourceFilter("manual")}
+                />
+                {txData.cards.map((card) => (
+                  <FilterChip
+                    key={card}
+                    label={`💳 ${card}`}
+                    active={sourceFilter === `card:${card}`}
+                    onClick={() => changeSourceFilter(`card:${card}`)}
+                  />
+                ))}
+              </div>
+            )}
             {loading && !txData ? (
               <div className="space-y-3">
                 {[...Array(5)].map((_, i) => (
@@ -655,6 +698,29 @@ function HeroSkeleton() {
   );
 }
 
+function FilterChip({
+  label,
+  active,
+  onClick,
+}: {
+  label: string;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className={`px-3 py-1 text-xs rounded-full border transition-colors ${
+        active
+          ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/20"
+          : "bg-white/[0.04] text-zinc-400 border-white/[0.06] hover:bg-white/[0.08] hover:text-zinc-200"
+      }`}
+    >
+      {label}
+    </button>
+  );
+}
+
 function EmptyState({ text, hint }: { text: string; hint?: string }) {
   return (
     <div className="py-10 text-center">
@@ -674,10 +740,19 @@ function TransactionItem({ tx }: { tx: Transaction }) {
         <p className="text-sm font-medium text-zinc-200 truncate">
           {tx.description || tx.category?.name || "Sem descrição"}
         </p>
-        <p className="text-xs text-zinc-600 truncate">
-          {tx.category?.name}
-          {tx.paymentMethod ? ` · ${tx.paymentMethod}` : ""}
-        </p>
+        <div className="flex items-center gap-1.5 min-w-0">
+          <p className="text-xs text-zinc-600 truncate">
+            {tx.category?.name}
+            {tx.source !== "fatura" && tx.paymentMethod
+              ? ` · ${tx.paymentMethod}`
+              : ""}
+          </p>
+          {tx.source === "fatura" && (
+            <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-md bg-white/[0.06] text-zinc-500">
+              💳 {tx.cardName || "Cartão"}
+            </span>
+          )}
+        </div>
       </div>
       <span
         className={`text-sm font-semibold tabular-nums sensitive ${

@@ -3,7 +3,8 @@ import { verifySession } from "@/lib/auth";
 import { prisma } from "@/lib/db/prisma";
 
 export async function GET(req: NextRequest) {
-  if (!(await verifySession())) {
+  const userId = await verifySession();
+  if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -21,12 +22,21 @@ export async function GET(req: NextRequest) {
   const startOfMonth = new Date(year, month - 1, 1);
   const endOfMonth = new Date(year, month, 0, 23, 59, 59);
 
+  const source = url.searchParams.get("source"); // "manual" | "fatura"
+  const card = url.searchParams.get("card");
+
   const where: Record<string, unknown> = {
+    userId,
     occurredAt: { gte: startOfMonth, lte: endOfMonth },
   };
   if (type) where.type = type;
+  if (source === "manual") where.source = "manual";
+  if (source === "fatura") {
+    where.source = "fatura";
+    if (card) where.cardName = card;
+  }
 
-  const [transactions, total] = await Promise.all([
+  const [transactions, total, cardGroups] = await Promise.all([
     prisma.transaction.findMany({
       where,
       include: { category: true, user: true },
@@ -35,6 +45,14 @@ export async function GET(req: NextRequest) {
       take: limit,
     }),
     prisma.transaction.count({ where }),
+    prisma.transaction.groupBy({
+      by: ["cardName"],
+      where: {
+        userId,
+        occurredAt: { gte: startOfMonth, lte: endOfMonth },
+        source: "fatura",
+      },
+    }),
   ]);
 
   return NextResponse.json({
@@ -47,11 +65,17 @@ export async function GET(req: NextRequest) {
         : null,
       description: t.description,
       paymentMethod: t.paymentMethod,
+      source: t.source,
+      cardName: t.cardName,
       occurredAt: t.occurredAt.toISOString(),
       user: t.user?.name || "Desconhecido",
     })),
     total,
     page,
     totalPages: Math.ceil(total / limit),
+    cards: cardGroups
+      .map((g) => g.cardName)
+      .filter((c): c is string => Boolean(c))
+      .sort(),
   });
 }

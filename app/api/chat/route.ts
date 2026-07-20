@@ -21,23 +21,23 @@ function monthRange(month: number, year: number) {
   };
 }
 
-async function getFinancialSummary(month: number, year: number) {
+async function getFinancialSummary(userId: string, month: number, year: number) {
   const { start, end } = monthRange(month, year);
 
   const [expenses, income, byCategory] = await Promise.all([
     prisma.transaction.aggregate({
-      where: { type: "EXPENSE", occurredAt: { gte: start, lte: end } },
+      where: { userId, type: "EXPENSE", occurredAt: { gte: start, lte: end } },
       _sum: { amount: true },
       _count: true,
     }),
     prisma.transaction.aggregate({
-      where: { type: "INCOME", occurredAt: { gte: start, lte: end } },
+      where: { userId, type: "INCOME", occurredAt: { gte: start, lte: end } },
       _sum: { amount: true },
       _count: true,
     }),
     prisma.transaction.groupBy({
       by: ["categoryId"],
-      where: { type: "EXPENSE", occurredAt: { gte: start, lte: end } },
+      where: { userId, type: "EXPENSE", occurredAt: { gte: start, lte: end } },
       _sum: { amount: true },
       _count: true,
       orderBy: { _sum: { amount: "desc" } },
@@ -71,7 +71,7 @@ async function getFinancialSummary(month: number, year: number) {
   };
 }
 
-async function listTransactions(input: {
+async function listTransactions(userId: string, input: {
   month: number;
   year: number;
   category?: string;
@@ -81,6 +81,7 @@ async function listTransactions(input: {
   const { start, end } = monthRange(input.month, input.year);
 
   const where: Record<string, unknown> = {
+    userId,
     occurredAt: { gte: start, lte: end },
   };
   if (input.type) where.type = input.type;
@@ -107,11 +108,11 @@ async function listTransactions(input: {
   }));
 }
 
-async function getBudgets(month: number, year: number) {
+async function getBudgets(userId: string, month: number, year: number) {
   const { start, end } = monthRange(month, year);
 
   const budgets = await prisma.budget.findMany({
-    where: { month, year },
+    where: { userId, month, year },
     include: { category: true },
   });
 
@@ -139,17 +140,18 @@ async function getBudgets(month: number, year: number) {
   );
 }
 
-async function getCommitments() {
+async function getCommitments(userId: string) {
   const now = new Date();
   const [installments, recurrings] = await Promise.all([
     prisma.installment.findMany({
+      where: { userId },
       include: {
         category: true,
         transactions: { select: { occurredAt: true } },
       },
     }),
     prisma.recurringTransaction.findMany({
-      where: { active: true },
+      where: { userId, active: true },
       include: { category: true },
     }),
   ]);
@@ -246,6 +248,7 @@ const tools: Anthropic.Tool[] = [
 ];
 
 async function executeTool(
+  userId: string,
   name: string,
   input: Record<string, unknown>
 ): Promise<string> {
@@ -253,11 +256,11 @@ async function executeTool(
     switch (name) {
       case "get_financial_summary":
         return JSON.stringify(
-          await getFinancialSummary(Number(input.month), Number(input.year))
+          await getFinancialSummary(userId, Number(input.month), Number(input.year))
         );
       case "list_transactions":
         return JSON.stringify(
-          await listTransactions({
+          await listTransactions(userId, {
             month: Number(input.month),
             year: Number(input.year),
             category: input.category as string | undefined,
@@ -267,10 +270,10 @@ async function executeTool(
         );
       case "get_budgets":
         return JSON.stringify(
-          await getBudgets(Number(input.month), Number(input.year))
+          await getBudgets(userId, Number(input.month), Number(input.year))
         );
       case "get_commitments":
-        return JSON.stringify(await getCommitments());
+        return JSON.stringify(await getCommitments(userId));
       default:
         return JSON.stringify({ error: `Ferramenta desconhecida: ${name}` });
     }
@@ -282,7 +285,8 @@ async function executeTool(
 }
 
 export async function POST(req: NextRequest) {
-  if (!(await verifySession())) {
+  const userId = await verifySession();
+  if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -323,7 +327,7 @@ Diretrizes:
       rounds++;
 
       const response = await anthropic.messages.create({
-        model: "claude-haiku-4-5-20251001",
+        model: "claude-sonnet-5",
         max_tokens: 2048,
         system: systemPrompt,
         tools,
@@ -344,6 +348,7 @@ Diretrizes:
       for (const block of response.content) {
         if (block.type === "tool_use") {
           const result = await executeTool(
+            userId,
             block.name,
             block.input as Record<string, unknown>
           );
